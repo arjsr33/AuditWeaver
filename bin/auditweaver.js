@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const api = require('../src');
+const pkg = require('../package.json');
+
+const schemas = new Map([
+  ['postgres', api.buildPostgresSchema], ['mysql', api.buildMySqlSchema],
+  ['mariadb', api.buildMariaDbSchema], ['mssql', api.buildMsSqlSchema], ['outbox',api.buildPostgresOutboxSchema], ['lifecycle',api.buildPostgresLifecycleSchema], ['policy',api.buildPostgresPolicySchema], ['worker',api.buildPostgresOutboxWorkerSchema]
+]);
+const usage = 'auditweaver init | doctor | coverage | verify <content> <manifest.json> <trust.cjs> | config check <trusted-config.cjs> | policy check <policy.json> | health <trusted-probe.cjs> | schema check <trusted-health-probe.cjs> | schema <postgres|mysql|mariadb|mssql|outbox|worker|lifecycle|policy>';
+function readBounded(file,maxBytes) {
+  const fd=fs.openSync(file,'r');
+  try {
+    const stat=fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size>maxBytes) throw new Error('Invalid file');
+    const buffer=Buffer.alloc(stat.size+1);
+    let size=0;
+    while (size<buffer.length) {
+      const read=fs.readSync(fd,buffer,size,buffer.length-size,size);
+      if (!read) break;
+      size+=read;
+    }
+    if (size!==stat.size) throw new Error('File changed');
+    return buffer.toString('utf8',0,size);
+  } finally {fs.closeSync(fd);}
+}
+async function run(args) {
+  const [command, engine] = args;
+  if (command === 'schema' && engine === 'check' && args.length === 3 && path.extname(args[2]) === '.cjs') {
+    const probe = require(path.resolve(args[2]));
+    const health = await probe();
+    if (!health || typeof health.ready !== 'boolean') throw new Error('Invalid schema probe result');
+    // Only known diagnostic flags may reach stdout, even for a misconfigured host probe.
+    const report = { ready: health.ready };
+    for (const flag of ['schemaReadable', 'reachable', 'tablePresent', 'readable', 'writable', 'identityKeys']) {
+      if (typeof health[flag] === 'boolean') report[flag] = health[flag];
+    }
+    if (Array.isArray(health.missingColumns)) report.missingColumnCount = health.missingColumns.length;
+    if (!report.ready) process.exitCode = 1;
+    return report;
+  }
+  if (command === 'schema' && args.length === 2 && schemas.has(engine)) return schemas.get(engine)();
+  if (command==='config' && engine==='check' && args.length===3 && path.extname(args[2])==='.cjs') {
+    const factory=require(path.resolve(args[2]));
+    const transport=new api.MemoryAuditTransport();
+    const options=await factory(transport,require('node:crypto').randomBytes(32));
+    if (!options || options.transport!==transport) throw new Error('Config check requires an injected test transport');
+    const allowed=new Set(['transport','integrityKey','pseudonymizationKey','pseudonymScope','privacyKeyId','policyRegistry','suppressionSink','serviceName','environment',
+      'tenantId','keyId','jurisdictions','redaction','retentionPolicies','retentionSchedule','now','captureRawRequestIdentifiers','maxEventBytes','maxPending']);
+    if (Reflect.ownKeys(options).some(key=>!allowed.has(key))) throw new Error('Unknown logger option');
+    const logger=api.createAuditLogger(options);
+    await logger.close();
+    return {valid:true,scope:'logger construction with injected test transport'};
+  }
+  if (command==='verify' && args.length===4 && path.extname(args[3])==='.cjs') {
+    const options=await require(path.resolve(args[3]))();
+    const verified=api.verifyExport(readBounded(args[1],16*1024*1024),JSON.parse(readBounded(args[2],2*1024*1024)),options);
+    if (!verified.valid) process.exitCode=1;
+    return verified;
+  }
+  if (command === 'policy' && engine === 'check' && args.length === 3) {
+    const raw=JSON.parse(readBounded(args[2],262144));
+    const policy = api.createPolicyRegistry().register(raw);
+    return {valid:true,contentHash:policy.contentHash,rules:policy.rules.length};
+  }
+  if (command === 'health' && args.length === 2 && path.extname(engine) === '.cjs') {
+    // Explicitly selected host code authenticates the probe tenant and owns its client lifecycle.
+    const probe = require(path.resolve(engine));
+    if (typeof probe !== 'function') throw new Error('Invalid probe');
+    const ready = await probe() === true;
+    if (!ready) process.exitCode = 1;
+    return {ready,scope:'host-supplied probe'};
+  }
+  if (args.length === 0 || (args.length === 1 && command === '--help')) return usage;
+  if (args.length !== 1) throw new Error('usage');
+  if (command === 'doctor') {
+    const nodeBaselineMet = Number(process.versions.node.split('.')[0]) >= 22;
+    if (!nodeBaselineMet) process.exitCode = 1;
+    return { package: pkg.name, version: pkg.version, node: process.versions.node, nodeBaselineMet,
+      storageConnection: 'unchecked', adapterContract: api.ADAPTER_CONTRACT_VERSION };
+  }
+  if (command === 'coverage') return { scope: 'package declarations', storage: ['postgres','mysql','mariadb','mssql','mongodb','memory'],
+    frameworkHooks:['express: finish or aborted close','fastify: onResponse','nest: HTTP handler termination'],
+    sourceHooks:{prisma:'6.19.3 selected model operations',mongodb:'7.10.0 selected collection methods'},
+    sourceOperations: require('../src/instrumentation/coverage.json'),
+    applicationObservation: 'unmeasured', gaps: ['alternate clients', 'external processes', 'unregistered routes'] };
+  if (command === 'init') {
+    // Generate a reviewable factory. Client credentials and the signing key come from the host.
+    fs.writeFileSync('auditweaver.config.cjs', `'use strict';
+/** @param {import('auditweaver').AuditTransport} transport @param {import('auditweaver').AuditLoggerOptions['integrityKey']} integrityKey */
+module.exports = function auditOptions(transport, integrityKey) {
+  return { serviceName: 'my-service', transport, integrityKey, jurisdictions: [] };
+};
+`, {flag: 'wx', mode: 0o600});
+    return {created: 'auditweaver.config.cjs'};
+  }
+  throw new Error('usage');
+}
+run(process.argv.slice(2)).then(result => {
+  console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
+}, error => {
+  console.error(error?.code === 'EEXIST' ? 'Configuration already exists. No file was replaced.' : 'Command failed. Usage: ' + usage);
+  process.exitCode = 1;
+});

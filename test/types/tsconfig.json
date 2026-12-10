@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "skipLibCheck": false,
+    "types": ["node"]
+  },
+  "include": ["*.ts", "*.mts", "*.cts", "../../types/**/*.ts"]
+}

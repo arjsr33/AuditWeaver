@@ -1,0 +1,45 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { mkdtempSync, rmSync, readFileSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+test('CLI generates config exclusively, prints schema offline and labels unmeasured coverage', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'audit-cli-'));
+  const call = (...args) => spawnSync(process.execPath, [resolve('bin/auditweaver.js'), ...args], {cwd, encoding:'utf8'});
+  try {
+    assert.equal(call('init').status, 0);
+    assert.equal(JSON.parse(call('config','check','auditweaver.config.cjs').stdout).valid,true);
+    writeFileSync(join(cwd,'wrong.cjs'),"module.exports=(transport,integrityKey)=>({transport,integrityKey,typo:true})");
+    assert.equal(call('config','check','wrong.cjs').status,1);
+    const config = readFileSync(join(cwd, 'auditweaver.config.cjs'));
+    assert.equal(call('init').status, 1);
+    assert.deepEqual(readFileSync(join(cwd, 'auditweaver.config.cjs')), config);
+    assert.equal(JSON.parse(call('doctor').stdout).storageConnection, 'unchecked');
+    assert.equal(JSON.parse(call('coverage').stdout).applicationObservation, 'unmeasured');
+    writeFileSync(join(cwd,'probe.cjs'), "module.exports=async()=>true");
+    assert.equal(JSON.parse(call('health','probe.cjs').stdout).ready,true);
+    writeFileSync(join(cwd,'probe.cjs'), "module.exports=async()=>{throw new Error('synthetic-secret')}");
+    const failed = call('health','probe.cjs');
+    assert.equal(failed.status,1);
+    assert(!failed.stderr.includes('synthetic-secret'));
+    writeFileSync(join(cwd,'policy.json'),JSON.stringify({id:'operations',version:'v1',rules:[]}));
+    assert.equal(JSON.parse(call('policy','check','policy.json').stdout).valid,true);
+    assert.match(call('schema', 'postgres').stdout, /CREATE TABLE/);
+    const operations = JSON.parse(call('coverage').stdout).sourceOperations;
+    assert.deepEqual(operations.mongodb.writes, ['insertOne','updateOne','deleteOne']);
+    assert.equal(operations.prisma.clientVersion, '6.19.3');
+    assert.equal(operations.prisma.bulk, 'unobserved');
+    writeFileSync(join(cwd,'schema.cjs'), "module.exports=async()=>({ready:false,identityKeys:false,raw:'synthetic-secret',missingColumns:['synthetic-secret']})");
+    const report = call('schema','check','schema.cjs');
+    assert.equal(report.status, 1);
+    assert.deepEqual(JSON.parse(report.stdout), {ready:false,identityKeys:false,missingColumnCount:1});
+    writeFileSync(join(cwd,'schema.cjs'), "module.exports=async()=>({ready:true,identityKeys:true})");
+    assert.equal(call('schema','check','schema.cjs').status, 0);
+    const invalid = call('schema', 'synthetic-secret');
+    assert.equal(invalid.status, 1);
+    assert(!invalid.stderr.includes('synthetic-secret'));
+  } finally { rmSync(cwd, {recursive:true, force:true}); }
+});

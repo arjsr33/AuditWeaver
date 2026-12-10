@@ -1,0 +1,498 @@
+// Resolve host platform types when present. String-keyed logging needs only the ECMAScript library.
+type NodeBuffer = typeof globalThis extends { Buffer: { isBuffer(value: unknown): value is infer B } } ? B : never;
+type HostAbortSignal = typeof globalThis extends { AbortSignal: { prototype: infer S } } ? S : never;
+
+export type Jurisdiction = 'gdpr' | 'ccpa' | 'dpdpa';
+export type Classification = 'general' | 'security' | 'admin_change' | 'consumer_request' | 'consent' | 'data_access' | 'breach';
+export type Severity = 'low' | 'medium' | 'high' | 'critical';
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue | undefined };
+export type JsonInput = string | number | boolean | null | Date | JsonInput[] | { [key: string]: JsonInput | undefined };
+export type JsonObject = { [key: string]: JsonInput | undefined };
+export type ConsumerRequestType = 'delete' | 'correct' | 'know' | 'access' | 'portability' | 'restrict_processing' | 'object' | 'withdraw_consent' | 'grievance' | 'access_admt' | 'appeal_admt' | 'opt_out_sale_share' | 'limit_sensitive_use' | 'opt_out_admt';
+export interface Entity extends JsonObject { type?: string; id?: string | null; }
+export interface Outcome {
+  /** Defaults to unknown for generic events; an explicit result is a caller assertion, not proof of transaction commit. */
+  result?: 'success' | 'failure' | 'denied' | 'error' | 'unknown';
+  httpStatus?: number; durationMs?: number; reasonCode?: string | null;
+}
+export interface ConsumerRequest {
+  type: ConsumerRequestType; phase?: 'received' | 'responded'; correlationId?: string | null;
+  channel?: string | null; decision?: 'fulfilled' | 'partial' | 'denied' | null; denialReason?: string | null;
+  requestedAt?: string | Date | null; respondedAt?: string | Date | null;
+}
+export interface Duration { years?: number; months?: number; days?: number; hours?: number; }
+export interface RetentionPolicy extends Duration { note?: string; policyVersion?: string; }
+export interface RetentionOptions {
+  key?: string; duration?: Duration; retainUntil?: string | Date; legalHold?: boolean; note?: string; policyVersion?: string;
+}
+export interface ComplianceOptions { jurisdictions?: Jurisdiction[]; purposeCode?: string; basisHints?: Partial<Record<Jurisdiction, string>>; policyVersion?: string; }
+export interface RequestContext {
+  requestId?: string | null; method?: string | null; route?: string | null; source?: string | null;
+  ip?: string | null; userAgent?: string | null; headers?: JsonObject; query?: JsonObject;
+}
+export type OperationKind = 'create' | 'read' | 'update' | 'delete' | 'bulk' | 'authentication' | 'authorization' | 'permission_change' | 'admin' | 'export' | 'share';
+export type Sensitivity = 'public' | 'internal' | 'confidential' | 'restricted';
+type Result = NonNullable<Outcome['result']>;
+type OperationPhase =
+  | { phase: 'attempt' | 'unknown'; result: 'unknown'; transactionId?: string }
+  | { phase: 'statement'; result: Result; transactionId?: string }
+  | { phase: 'commit'; result: 'success'; transactionId: string }
+  | { phase: 'rollback'; result: 'failure'; transactionId: string };
+type OperationCategory =
+  | { kind: 'read'; sensitivity: 'confidential' | 'restricted'; bulk?: never }
+  | { kind: 'bulk'; sensitivity: 'confidential' | 'restricted'; bulk: { kind: 'read'; count: number } }
+  | { kind: 'bulk'; sensitivity?: Sensitivity; bulk: { kind: 'create' | 'update' | 'delete' | 'mixed'; count: number } }
+  | { kind: Exclude<OperationKind, 'read' | 'bulk'>; sensitivity?: Sensitivity; bulk?: never };
+type OperationFacts<TTime> = OperationPhase & OperationCategory & {
+  occurredAt: TTime; id?: string; sourceId?: string;
+  dataCategories?: readonly string[]; changes?: {fields: readonly string[]};
+};
+export type OperationInput = OperationFacts<string | Date>;
+export type StoredOperation = OperationFacts<string>;
+export interface AuditEventInput {
+  eventType: string; action?: string; classification?: Classification; severity?: Severity; tenantId?: string;
+  correlationId?: string; operation?: OperationInput;
+  actor?: Entity | null; subject?: Entity | null; resource?: Entity | null; request?: RequestContext | null;
+  outcome?: Outcome | null; data?: JsonInput; metadata?: JsonObject | null;
+  consumerRequest?: ConsumerRequest | null; compliance?: ComplianceOptions | null; retention?: RetentionOptions | null;
+}
+export interface Integrity { algorithm: 'hmac-sha256'; keyId: string; streamId: string; sequence: number; prevHash: string | null; hash: string; }
+export interface Checkpoint { streamId: string; sequence: number; hash: string; }
+export type PreviousCheckpoint = Checkpoint | { streamId: string; sequence: 0; hash: null };
+export interface StoredConsumerRequest {
+  type: ConsumerRequestType; phase: 'received' | 'responded'; correlationId: string | null; channel: string | null;
+  decision: 'fulfilled' | 'partial' | 'denied' | null; denialReason: string | null; requestedAt: string | null; respondedAt: string | null;
+}
+export interface AuditEvent {
+  schemaVersion: 2; eventId: string; eventType: string; action: string; classification: Classification; severity: Severity;
+  service: string; environment: string; tenantId?: string; createdAt: string;
+  privacy?: {pseudonymScope:'tenant';derivation:'hmac-sha256-v1';keyId:string};
+  correlationId?: string; operation?: StoredOperation; policyDecision?: PolicyDecision;
+  actor: { [key: string]: JsonValue | undefined; id?: string | null } | null;
+  subject: { [key: string]: JsonValue | undefined; id?: string | null } | null;
+  resource: { [key: string]: JsonValue | undefined; id?: string | null } | null;
+  request: { [key: string]: JsonValue | undefined }; outcome: Outcome & { result: NonNullable<Outcome['result']> };
+  data: JsonValue; metadata: JsonValue;
+  consumerRequest: StoredConsumerRequest | null;
+  compliance: { jurisdictions: Jurisdiction[]; purposeCode: string; basisHints: Partial<Record<Jurisdiction, string>>; policyVersion?: string };
+  retention: { key: string; legalHold: boolean; retainUntil: string; note: string; policyVersion?: string };
+  integrity: Integrity;
+}
+export interface QueryFilters {
+  eventType?: string; classification?: Classification; actorId?: string; subjectId?: string; tenantId?: string;
+  service?: string; streamId?: string; from?: string | Date; to?: string | Date; limit?: number; offset?: number;
+}
+export interface AuditTransport {
+  append(event: AuditEvent): Promise<unknown>;
+  query?(filters?: QueryFilters): Promise<AuditEvent[]>;
+  purgeExpired?(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
+  flush?(): Promise<unknown>;
+}
+export const ADAPTER_CONTRACT_VERSION: 1;
+export type AdapterKind = 'storage' | 'instrumentation' | 'delivery';
+export type SourceOperation = 'create' | 'read' | 'update' | 'delete' | 'bulk' | 'raw' | 'nested' | 'cursor' | 'stream'
+  | 'authentication' | 'authorization' | 'permission_change' | 'admin' | 'export' | 'share';
+interface AdapterDescriptor<K extends AdapterKind, C> {
+  readonly contractVersion: 1;
+  readonly kind: K;
+  readonly name: string;
+  readonly capabilities: Readonly<C>;
+}
+export type StorageMetadata = AdapterDescriptor<'storage', {
+  acknowledgement: 'volatile' | 'backend-dependent'; query: boolean; purgeExpired: boolean; flush: boolean;
+  tenantIsolation: 'none'; idempotency: 'none';
+}>;
+export type InstrumentationMetadata = AdapterDescriptor<'instrumentation', {
+  source: string; versions: readonly string[]; operations: readonly SourceOperation[];
+  transactionObservation: 'none' | 'statement'; excludesAuditInternals: true;
+}>;
+export type DeliveryMetadata = AdapterDescriptor<'delivery', {
+  buffering: 'none' | 'volatile'; retry: false; reconciliation: false;
+}>;
+export type AdapterMetadata = StorageMetadata | InstrumentationMetadata | DeliveryMetadata;
+export function validateAdapterMetadata(value: unknown): AdapterMetadata;
+export function inspectAdapter<K extends AdapterKind>(adapter: unknown, expectedKind: K): Extract<AdapterMetadata, {kind: K}>;
+export function inspectAdapter(adapter: unknown, expectedKind?: AdapterKind): AdapterMetadata;
+export interface StorageAdapter extends AuditTransport { readonly adapterMetadata: StorageMetadata; }
+export interface InstrumentationAdapter<TObservation = never> {
+  readonly adapterMetadata: InstrumentationMetadata;
+  start(emit: (observation: TObservation) => Promise<void>): Promise<void>;
+  stop(): Promise<void>;
+}
+export interface DeliveryReceipt {
+  readonly deliveryId: string; readonly status: 'pending' | 'succeeded' | 'failed' | 'unknown'; readonly eventId?: string;
+}
+export interface DeliveryAdapter<TPrepared = never> {
+  readonly adapterMetadata: DeliveryMetadata;
+  deliver(prepared: TPrepared): Promise<DeliveryReceipt>;
+  flush(): Promise<void>;
+  close(): Promise<void>;
+}
+export interface TrustedAuditContext {
+  readonly tenantId: string;
+  readonly actor: { readonly type: string; readonly id: string; readonly role?: string };
+  readonly correlationId: string;
+}
+export interface BoundAuditLogger {
+  log(input: Omit<AuditEventInput, 'tenantId' | 'actor' | 'correlationId'>): Promise<AuditEvent>;
+  query(filters?: Omit<QueryFilters, 'tenantId'>): Promise<AuditEvent[]>;
+}
+export interface TenantStreamExport {
+  expectedCheckpoint: Checkpoint; format?: 'json' | 'csv'; maxEvents?: number; maxBytes?: number;
+}
+export interface ExportManifest {
+  readonly version: 1; readonly tenantId: string; readonly streamId: string; readonly count: number;
+  readonly format: 'json' | 'csv'; readonly bytes: number; readonly sha256: string; readonly checkpoint: Checkpoint; readonly policies:readonly PolicyReference[];
+}
+export type ControlId = 'gdpr.minimisation'|'india.access_visibility';
+export interface ControlMapping {readonly id:ControlId;readonly jurisdiction:Jurisdiction;readonly reference:string;readonly sources:readonly string[];readonly condition:string;readonly commencement:string;readonly implementation:string;readonly evidence:string;readonly limit:string}
+export const CONTROL_CATALOG:{readonly version:string;readonly sourceCheckedAt:string;readonly legalReview:'not_performed';readonly controls:readonly ControlMapping[]};
+export interface ControlEvidenceReport {readonly catalogVersion:string;readonly legalReview:'not_performed';readonly since:string;readonly asOf:string;
+  readonly manifest:ExportManifest;readonly controls:readonly {readonly id:ControlId;readonly configured:boolean;readonly policyContentHash:string|null;
+  readonly enforcementObserved:boolean;readonly evidence:'missing'|'observed'|'stale';readonly observations:number;readonly latest:string|null}[]}
+export type DsrEvidence = {caseId:string;type:ConsumerRequestType;evidenceRef?:string} & (
+  {phase:'received';status?:never;decision?:never} | {phase:'status';status:'reviewing'|'awaiting_verification'|'awaiting_response';decision?:never} |
+  {phase:'responded';status?:never;decision:'fulfilled'|'partial'|'denied'});
+export interface AuditArchiveDestination {
+  begin(runId:string):Promise<{
+    write(chunk:string):Promise<void>; abort():Promise<void>;
+    commit(manifest:ExportManifest):Promise<{runId:string;sha256:string;objectVersion:string}>;
+  }>
+}
+export interface AuditContext {
+  bindArchiver(logger:AuditLogger,options:{keys:VerificationKeys;destination:AuditArchiveDestination;
+    authorize:(context:TrustedAuditContext,request:Readonly<TenantStreamExport>)=>boolean|Promise<boolean>}):
+    (request:TenantStreamExport,runId:string)=>Promise<Readonly<{runId:string;objectVersion:string;manifest:ExportManifest}>>;
+  bindDsrWriter(logger:AuditLogger,options:{authorize:(context:TrustedAuditContext,scope:Readonly<Pick<DsrEvidence,'caseId'|'type'|'phase'>>)=>boolean|Promise<boolean>}):
+    (evidence:DsrEvidence)=>Promise<AuditEvent>;
+  bindControlReporter(logger:AuditLogger, options:{keys:VerificationKeys;authorize:(context:TrustedAuditContext,request:Readonly<TenantStreamExport>)=>boolean|Promise<boolean>}):
+    (request:Omit<TenantStreamExport,'format'>,config:{asOf:Date|string;since:Date|string;policies:Partial<Record<ControlId,string>>})=>Promise<ControlEvidenceReport>;
+  bindStreamExporter(logger: AuditLogger, options:{keys:VerificationKeys; authorize:(context:TrustedAuditContext,
+    request:Readonly<TenantStreamExport>)=> boolean | Promise<boolean>}):
+    (request:TenantStreamExport, write:(chunk:string)=>void|Promise<void>)=>Promise<ExportManifest>;
+  bindExporter(logger: AuditLogger, options: {keys: VerificationKeys; authorize: (context: TrustedAuditContext,
+    request: Readonly<TenantStreamExport>) => boolean | Promise<boolean>}):
+    (request: TenantStreamExport) => Promise<{readonly content:string; readonly manifest:ExportManifest}>;
+  run<T>(context: TrustedAuditContext, callback: () => T): T;
+  current(): TrustedAuditContext;
+  bind(logger: AuditLogger): BoundAuditLogger;
+}
+export function createAuditContext(): AuditContext;
+export interface RedactionOptions {
+  redactKeys?: string[]; hashKeys?: string[]; hashPrefix?: string;
+  maxDepth?: number; maxArrayLength?: number; maxObjectKeys?: number; maxStringLength?: number;
+  requestHeaderAllowlist?: string[]; requestQueryAllowlist?: string[];
+}
+export type MatchFact = 'eventType' | 'action' | 'resourceType' | 'actorType' | 'actorRole' | 'tenantId' | 'sensitivity' | 'jurisdiction';
+export type Capture = 'required' | 'include' | 'exclude';
+export interface PolicyField { readonly path:string; readonly action: 'allow' | 'omit' | 'mask' | 'hash'; }
+export interface PolicyRule {
+  readonly id:string; readonly priority:number; readonly match: Readonly<Partial<Record<MatchFact, readonly string[]>>>;
+  readonly capture:Capture; readonly fields?: readonly PolicyField[];
+}
+export interface AuditPolicy { readonly id:string; readonly version:string; readonly rules:readonly PolicyRule[]; }
+export interface PolicyReference { readonly id:string; readonly version:string; readonly contentHash:string; }
+export interface PolicyActivation { readonly sequence:number; readonly policy:PolicyReference; }
+export interface PolicyDecision {
+  readonly policy:PolicyReference; readonly activationSequence:number; readonly capture:Capture; readonly reasonCode:string;
+  readonly matchedRuleIds:readonly string[]; readonly fields:readonly (PolicyField & {readonly ruleId:string})[];
+}
+export interface PolicyRegistry {
+  register(policy:AuditPolicy): AuditPolicy & PolicyReference;
+  activate(id:string, version:string): PolicyActivation;
+  history(): {readonly policies:readonly (AuditPolicy & PolicyReference)[]; readonly activations:readonly PolicyActivation[]};
+  evaluate(event:AuditEvent): PolicyDecision;
+}
+export function createPolicyRegistry(): PolicyRegistry;
+export class PolicySuppressionError extends Error { constructor(decision:PolicyDecision); readonly code:'AUDIT_POLICY_SUPPRESSED'; readonly decision:PolicyDecision; }
+export interface AuditLoggerOptions {
+  suppressionSink?:(receipt:Readonly<{kind:'policy_exclusion';policy:PolicyReference;activationSequence:number;ruleIds:readonly string[];reasonCode:'rule_exclusion'}>)=>boolean|Promise<boolean>;
+  retentionSchedule?:{version:string;defaultKey:string;rules:readonly {id:string;priority:number;key:string;eventType?:string;dataCategory?:string}[]};
+  policyRegistry?: PolicyRegistry; pseudonymScope?:'tenant'|'logger'; privacyKeyId?:string;
+  transport: AuditTransport; integrityKey: string | NodeBuffer; pseudonymizationKey?: string | NodeBuffer;
+  serviceName?: string; environment?: string; tenantId?: string; keyId?: string;
+  jurisdictions?: Jurisdiction[]; redaction?: RedactionOptions; retentionPolicies?: Record<string, RetentionPolicy>;
+  now?: () => Date; captureRawRequestIdentifiers?: boolean; maxEventBytes?: number; maxPending?: number;
+}
+export class AuditLogger {
+  constructor(options: AuditLoggerOptions);
+  readonly transport: AuditTransport; readonly serviceName: string; readonly environment: string;
+  readonly tenantId?: string; readonly keyId: string; readonly streamId: string;
+  log(event: AuditEventInput): Promise<AuditEvent>;
+  logSecurityEvent(event: AuditEventInput): Promise<AuditEvent>;
+  logAdminAction(event: AuditEventInput): Promise<AuditEvent>;
+  logDataAccess(event: AuditEventInput): Promise<AuditEvent>;
+  logConsentEvent(event: AuditEventInput): Promise<AuditEvent>;
+  logDataSubjectRequest(event: AuditEventInput & { consumerRequest: ConsumerRequest }): Promise<AuditEvent>;
+  logBreachEvent(event: AuditEventInput): Promise<AuditEvent>;
+  query(filters?: QueryFilters): Promise<AuditEvent[]>;
+  purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
+  getConsumerRequestMetrics(filters?: Omit<QueryFilters, 'limit' | 'offset'>): Promise<ConsumerRequestMetrics>;
+  getCheckpoint(): Checkpoint | null;
+  flush(): Promise<void>;
+  close(): Promise<void>;
+}
+export function createAuditLogger(options: AuditLoggerOptions): AuditLogger;
+export type VerificationKeys = string | NodeBuffer | Record<string, string | NodeBuffer> | ((keyId: string) => string | NodeBuffer | undefined);
+export function verifyEvent(event: unknown, keys: VerificationKeys): boolean;
+export function verifyChain(events: AuditEvent[], keys: VerificationKeys, options?: { previousCheckpoint?: PreviousCheckpoint; expectedCheckpoint?: PreviousCheckpoint }):
+  { valid: true; checked: number; checkpoint: PreviousCheckpoint | null } | { valid: false; checked: number; index: number; reason: string };
+export function createCheckpoint(event: AuditEvent): Checkpoint;
+export interface MetricsBucket { received: number; compliedInWholeOrPart: number; denied: number; meanResponseDays: number | null; medianResponseDays: number | null; }
+export type ConsumerRequestMetrics = Record<ConsumerRequestType, MetricsBucket>;
+export function summarizeConsumerRequestMetrics(events?: AuditEvent[]): ConsumerRequestMetrics;
+export interface ComplianceProfile {
+  readonly name: string; readonly reviewedAt: string; readonly status: string; readonly effectiveDate: string | null;
+  readonly references: readonly string[]; readonly sources: readonly string[]; readonly guidance: string; readonly commencement?: string;
+}
+export const COMPLIANCE_PROFILES: Readonly<Record<Jurisdiction, ComplianceProfile>>;
+export const CONSUMER_REQUEST_TYPES: readonly ConsumerRequestType[];
+export const STARTER_RETENTION_POLICIES: Readonly<Record<Classification, Readonly<RetentionPolicy>>>;
+export const COMPLIANCE_PRESETS: Readonly<Record<Classification, { readonly purposeCode: string; readonly retentionKey: string; readonly basisHints: Readonly<Record<Jurisdiction, string>> }>>;
+export class MemoryAuditTransport implements StorageAdapter {
+  readonly adapterMetadata: StorageMetadata;
+  constructor(seed?: AuditEvent[]);
+  records: AuditEvent[];
+  append(event: AuditEvent): Promise<void>;
+  query(filters?: QueryFilters): Promise<AuditEvent[]>;
+  purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
+  getLastIntegrity(): Promise<string | null>;
+}
+export type OutboxIntent = OperationCategory & {
+  deliveryId:string; occurredAt:string; result:Result; resourceId?:string;
+};
+export interface OutboxTransaction {
+  transactionId:string; tenantId:string; actor:{type:'user'|'service'|'system'|'job';id:string}; correlationId:string; intent:OutboxIntent;
+}
+export interface OutboxReceipt {readonly deliveryId:string; readonly contentHash:string; readonly status:'captured';}
+export interface OutboxHandle {
+  query(statement:string, values?:JsonInput[]):Promise<{rows:any[];rowCount:number|null;command:string}>;
+  capture(intent:OutboxIntent):Promise<Omit<OutboxReceipt,'status'> & {readonly status:'provisional'}>;
+}
+export interface PostgresOutbox {
+  transaction<T>(input:OutboxTransaction, work:(handle:OutboxHandle)=>Promise<T> | T,options?:{signal?:HostAbortSignal}):Promise<
+    {status:'committed';transactionId:string;receipts:readonly OutboxReceipt[];value:T} |
+    {status:'already_committed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
+  reconcile(input:OutboxTransaction):Promise<{status:'committed'|'not_observed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
+}
+export interface PostgresOutboxOptions {pool:{connect(): Promise<PostgresClientLike & {release(destroy?:boolean):void}>};
+  schemaName?:string; tableName?:string; maxBytes?:number; maxEvents?:number; maxStoredEvents?:number; maxStoredBytes?:number; statementTimeoutMs?:number; lockTimeoutMs?:number}
+export function createPostgresOutbox(options:PostgresOutboxOptions):PostgresOutbox;
+export function prepareOutboxIntent(input:OutboxIntent):Readonly<OutboxIntent>;
+export function buildPostgresOutboxSchema(tableName?:string, schemaName?:string):string;
+export interface PostgresClientLike {
+  query(statement: string, values?: any[]): Promise<{ rowCount: number | null; rows: any[] }>;
+}
+export type PostgresStorageHealth =
+  | {readonly reachable:false;readonly ready:false}
+  | {readonly reachable:true;readonly tablePresent:false;readonly ready:false}
+  | {readonly reachable:true;readonly tablePresent:true;readonly readable:boolean;readonly writable:boolean;readonly missingColumns:readonly string[];readonly identityKeys:boolean;readonly ready:boolean};
+export class PostgresAuditTransport implements StorageAdapter {
+  health():Promise<PostgresStorageHealth>;
+  constructor(options: { client: PostgresClientLike; tableName?: string; schemaName?: string });
+  readonly adapterMetadata: StorageMetadata;
+  append(event: AuditEvent): Promise<void>;
+  query(filters?: QueryFilters): Promise<AuditEvent[]>;
+  purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
+  getLastIntegrity(): Promise<string | null>;
+}
+export function buildPostgresSchema(tableName?: string, schemaName?: string): string;
+export type StorageHealth = {readonly ready:boolean;readonly schemaReadable:boolean;readonly identityKeys?:boolean};
+export interface SqlExecuteOptions { execute: (statement: string, values: any[]) => Promise<any>; tableName?: string; }
+export class MySqlAuditTransport implements StorageAdapter {
+  health():Promise<StorageHealth>;
+  readonly adapterMetadata: StorageMetadata;
+  constructor(options: SqlExecuteOptions);
+  append(event: AuditEvent): Promise<void>;
+  query(filters?: QueryFilters): Promise<AuditEvent[]>;
+  purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
+  getLastIntegrity(): Promise<string | null>;
+}
+export class MariaDbAuditTransport extends MySqlAuditTransport {}
+/** Structural driver interfaces avoid forcing unused database drivers on consumers. */
+export interface MsSqlPoolLike { request(): { input(name: string, type: any, value: any): any; query(statement: string): Promise<any> }; }
+export interface MsSqlTypesLike { NVarChar(length?: number): any; DateTime2(scale?: number): any; MAX: number; BigInt: any; Int: any; Bit: any; }
+export class MsSqlAuditTransport implements StorageAdapter {
+  health():Promise<StorageHealth>;
+  readonly adapterMetadata: StorageMetadata;
+  constructor(options: { pool: MsSqlPoolLike; sql: MsSqlTypesLike; tableName?: string; schemaName?: string });
+  append(event: AuditEvent): Promise<void>;
+  query(filters?: QueryFilters): Promise<AuditEvent[]>;
+  purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
+  getLastIntegrity(): Promise<string | null>;
+}
+export interface MongoCollectionLike {
+  insertOne(document: any, options?: any): Promise<{ acknowledged: boolean }>;
+  find(filter: any, options?: any): { sort(order: any): any; skip(offset: number): any; limit(limit: number): any; toArray(): Promise<any[]> };
+  deleteMany(filter: any, options?: any): Promise<{ acknowledged: boolean; deletedCount: number }>;
+  createIndex?(keys: any, options?: any): Promise<any>;
+}
+export class MongoDbAuditTransport implements StorageAdapter {
+  health():Promise<StorageHealth>;
+  readonly adapterMetadata: StorageMetadata;
+  constructor(options: { collection: MongoCollectionLike });
+  initialize(): Promise<void>;
+  append(event: AuditEvent): Promise<void>;
+  query(filters?: QueryFilters): Promise<AuditEvent[]>;
+  purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
+  getLastIntegrity(): Promise<string | null>;
+}
+export function buildMySqlSchema(tableName?: string): string;
+export function buildMariaDbSchema(tableName?: string): string;
+export function buildMsSqlSchema(tableName?: string, schemaName?: string): string;
+export interface ExpressRequestLike {
+  method: string; id?: string | number; ip?: string; headers?: Record<string, string | string[] | undefined>;
+  user?: { id?: string | number; user_type?: string; role?: string }; route?: { path?: unknown };
+  socket?: { remoteAddress?: string }; get?(name: string): string | undefined;
+}
+export type RouteAuditContext = Partial<Pick<AuditEventInput, 'eventType' | 'action' | 'classification' | 'severity' |
+  'tenantId' | 'actor' | 'subject' | 'resource' | 'data' | 'metadata' | 'compliance' | 'retention' | 'consumerRequest'>> & {
+  route?: string; outcome?: Pick<Outcome, 'result' | 'reasonCode'>;
+};
+export interface ExpressResponseLike {
+  statusCode: number; writableFinished?: boolean; locals?: { audit?: RouteAuditContext; [key: string]: unknown };
+  once(event: string, listener: (...args: any[]) => void): unknown;
+  removeListener(event: string, listener: (...args: any[]) => void): unknown;
+}
+export interface ExpressAuditOptions<Req extends ExpressRequestLike = ExpressRequestLike, Res extends ExpressResponseLike = ExpressResponseLike> extends Pick<AuditEventInput, 'eventType' | 'action' | 'classification' | 'severity' | 'tenantId' | 'metadata' | 'compliance' | 'retention'> {
+  maxPending?: number;
+  trustedContext?:{context:AuditContext;identity:(req:Req,res:Res)=>TrustedAuditContext|Promise<TrustedAuditContext>};
+  onFailure?:(evidence:Readonly<{category:'instrumentation';code:string;correlationId:string;droppedCount?:number}>)=>void|Promise<void>;
+  shouldLog?: (req: Req, res: Res) => boolean | Promise<boolean>;
+  onError?: (error: unknown, req: Req, res: Res) => void | Promise<void>;
+}
+export interface ExpressAuditMiddleware<Req extends ExpressRequestLike = ExpressRequestLike, Res extends ExpressResponseLike = ExpressResponseLike> {
+  (req: Req, res: Res, next: (error?: unknown) => void): void;
+  flush(): Promise<void>;
+}
+export function createExpressAuditMiddleware<Req extends ExpressRequestLike = ExpressRequestLike, Res extends ExpressResponseLike = ExpressResponseLike>(
+  logger: AuditLogger, options?: Partial<ExpressAuditOptions<Req, Res>>): ExpressAuditMiddleware<Req, Res>;
+export function createExpressAuditMiddleware<Req extends ExpressRequestLike = ExpressRequestLike, Res extends ExpressResponseLike = ExpressResponseLike>(
+  logger: Pick<AuditLogger, 'log'>, options?: Partial<ExpressAuditOptions<Req, Res>> & { trustedContext?: never }): ExpressAuditMiddleware<Req, Res>;
+
+export interface FrameworkAuditHooks<TRequest> {
+  record(request:TRequest,event:AuditEventInput): Promise<unknown>;
+  onError(code:'AUDIT_HOOK_CAPACITY'|'AUDIT_HOOK_WRITE_FAILED',droppedCount?:number): void | Promise<void>;
+}
+export function registerFastifyAudit<TRequest>(server: {addHook(name:'onResponse', hook:(request:any,reply:any)=>Promise<void>):unknown},
+  options:FrameworkAuditHooks<TRequest>):{flush():Promise<void>};
+export function createNestAuditInterceptor<TRequest>(options:FrameworkAuditHooks<TRequest>):{
+  intercept(context:any,next:any):any; flush():Promise<void>;
+};
+
+export interface MongoSourceOptions {
+  sourceId:string; allowedNamespaces:readonly string[]; excludedNamespaces:readonly string[];
+  readSensitivity?: 'restricted'|'confidential'; emit(event:AuditEventInput):Promise<unknown>;
+  onAuditError(code:'AUDIT_MONGO_WRITE_FAILED'):void | Promise<void>;
+}
+type MongoSourceWrites = {namespace:string;insertOne:Function;updateOne:Function;deleteOne:Function};
+type MongoSourceShape = MongoSourceWrites & {findOne:Function};
+export function observeMongoCollection<C extends MongoSourceShape>(collection:C,options:MongoSourceOptions & {readSensitivity:'restricted'|'confidential'}):
+  Pick<C,'findOne'|'insertOne'|'deleteOne'|'updateOne'>;
+export function observeMongoCollection<C extends MongoSourceWrites>(collection:C,options:MongoSourceOptions & {readSensitivity?:never}):Pick<C,'insertOne'|'deleteOne'|'updateOne'>;
+export function observeMongoCollection<C extends MongoSourceShape>(collection:C,options:MongoSourceOptions):Pick<C,'insertOne'|'deleteOne'|'updateOne'>;
+export class PrismaAuditError extends Error { readonly code:string; }
+export type PrismaAuditOptions = {
+  /** Pass Prisma.prismaVersion.client. The runtime accepts exactly 6.19.3. */
+  clientVersion:string; models:readonly string[]; excludedModels:readonly string[]; sourceId?:string;
+  onAuditError(info:{code:'AUDIT_PRISMA_WRITE_FAILED';model:string;operation:string;businessResult:'success'|'error'}):void|Promise<void>;
+} & ({captureReads:true; readSensitivity:'confidential'|'restricted'} | {captureReads?:false; readSensitivity?:never});
+export function createPrismaAuditExtension(emit:(event:AuditEventInput)=>Promise<unknown>,options:PrismaAuditOptions):{
+  name:string; readonly adapterMetadata:InstrumentationMetadata;
+  query:{$allModels:{$allOperations(args:{model:string;operation:string;args:any;query:(args:any)=>Promise<any>}):Promise<any>}};
+};
+
+export interface LifecycleHold {eventId?:string;tenantId:string;holdId:string;reasonCode:string;policyVersion:string}
+export interface LifecyclePurge {tenantId:string;runId:string;reasonCode:string;policyVersion:string;cutoff:string|Date;limit:number}
+export interface LifecycleReport {
+  readonly tenantId:string;readonly runId:string;readonly status:'succeeded';readonly target:string;
+  readonly cutoff:string;readonly limit:number;readonly policyVersion:string;readonly reasonCode:string;
+  readonly deletedCount:number;readonly blockedByHold:boolean;readonly mayHaveMore:boolean;
+  readonly boundaries:readonly (Checkpoint & {readonly eventId:string;readonly prevHash:string|null})[];
+}
+export interface LifecycleSchemaOptions {schemaName?:string; registryTable?:string}
+export function buildPostgresLifecycleSchema(options?:LifecycleSchemaOptions):string;
+export function createPostgresLifecycle<Auth>(options:LifecycleSchemaOptions & {
+  pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>}; tableName?:string;
+  authorize:(scope:Readonly<{action:'hold'|'release'|'purge'|'read_run';tenantId:string}>,authorization:Auth)=>boolean|Promise<boolean>;
+  verify:(envelope:AuditEvent)=>boolean;timeoutMs?:number;lockTimeoutMs?:number
+}):{
+  placeHold(input:LifecycleHold,authorization:Auth):Promise<Readonly<LifecycleHold & {kind:'hold';target:string}>>;
+  releaseHold(input:LifecycleHold,authorization:Auth):Promise<Readonly<LifecycleHold & {kind:'release';target:string}>>;
+  purge(input:LifecyclePurge,authorization:Auth):Promise<LifecycleReport>;
+  getRun(input:{tenantId:string;runId:string},authorization:Auth):Promise<readonly {readonly kind:'run_started'|'run_succeeded'|'run_failed';readonly evidence:Readonly<JsonObject>}[]>;
+};
+
+export interface PolicyRevision {readonly revision:number;readonly revisionId:string;readonly contentHash:string}
+export interface PolicyHistorySchema {schemaName?:string;tableName?:string}
+export function buildPostgresPolicySchema(options?:PolicyHistorySchema):string;
+export function createPostgresPolicyHistory<Auth>(options:PolicyHistorySchema & {
+  pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>};
+  authorize:(action:'activate'|'read',credentials:Auth)=>string|false|Promise<string|false>
+}):{
+  activate(input:{revisionId:string;expectedRevision:number;reasonCode:string;policy:AuditPolicy},credentials:Auth):Promise<PolicyRevision>;
+  load(credentials:Auth):Promise<{registry:PolicyRegistry;revisions:readonly (PolicyRevision & {readonly actorRef:string;readonly reasonCode:string})[]}>;
+};
+
+export type SelectedScalar = string|number|boolean|null;
+export interface SelectedChangeField {readonly path:string; readonly key:string; readonly capture?:'names'|'value'}
+type SelectedChangeInput =
+  | {kind:'create';after:JsonObject;before?:never;fields:readonly SelectedChangeField[]}
+  | {kind:'delete';before:JsonObject;after?:never;fields:readonly SelectedChangeField[]}
+  | {kind:'update';before:JsonObject;after:JsonObject;fields:readonly SelectedChangeField[]}
+  | {kind:'bulk';fields:readonly (Omit<SelectedChangeField,'capture'> & {capture?:'names'})[];bulk:{kind:'create'|'update'|'delete'|'mixed';count:number}};
+export interface SelectedChangeDetail extends JsonObject {
+  readonly path:string;readonly change:'added'|'removed'|'updated';readonly priorPresent:boolean;readonly nextPresent:boolean;
+  readonly prior?:SelectedScalar;readonly next?:SelectedScalar;readonly priorCount?:number;readonly nextCount?:number;
+}
+export function prepareSelectedChanges(input:SelectedChangeInput,options?:{allowValueCapture?:boolean}):{
+  readonly changes:{readonly fields:readonly string[]};readonly data:{readonly selectedChanges:Readonly<Record<string,SelectedChangeDetail|{kind:string;count:number}>>};
+  readonly bulk?:{readonly kind:'create'|'update'|'delete'|'mixed';readonly count:number}
+};
+export type WorkerReceipt =
+  | {readonly deliveryId:string;readonly status:'succeeded';readonly attempts:number;readonly eventId:string;readonly eventHash:string;readonly streamId:string;readonly sequence:number}
+  | {readonly deliveryId:string;readonly status:'pending'|'quarantined';readonly attempts:number;readonly nextAttemptAt:string;readonly code:string|null};
+export interface WorkerSchemaOptions {schemaName?:string;progressTableName?:string;streamTableName?:string}
+export function buildPostgresOutboxWorkerSchema(options?:WorkerSchemaOptions):string;
+export function createPostgresOutboxWorker(options:WorkerSchemaOptions & {
+  pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>}; streamId:string;integrityKey:string|NodeBuffer;keyId:string;
+  serviceName:string;retentionDays:number;retentionPolicyVersion:string;outboxTableName?:string;auditTableName?:string;environment?:string;
+  policyResolver?:OutboxPolicyResolver;maxEvents?:number;maxBytes?:number;maxAttempts?:number;baseDelayMs?:number;maxDelayMs?:number;leaseMs?:number;maxElapsedMs?:number;now?:()=>Date
+}):{
+  runOnce():Promise<{readonly succeeded:number;readonly retried:number;readonly quarantined:number;readonly unknown:number;readonly bytes:number;readonly receipts:readonly WorkerReceipt[]}>;
+  reconcile(deliveryId:string):Promise<WorkerReceipt|{readonly deliveryId:string;readonly status:'not_observed'}>;close():Promise<void>
+};
+
+export function createCoverageRegistry():{
+  registerRoutes<R,T>(config:{sourceId:string;routes:readonly {method:string;template:string}[]},emit:(request:R,event:AuditEventInput)=>Promise<T>):
+    (request:R,event:AuditEventInput)=>Promise<T>;
+  register<T>(registration:{sourceId:string;resourceType:string;operations:readonly OperationKind[]},
+    emit:(event:AuditEventInput)=>Promise<T>):(event:AuditEventInput)=>Promise<T>;
+  report():{readonly frameworks:readonly {readonly sourceId:string;readonly routes:readonly {readonly method:string;readonly template:string;readonly observations:number;readonly acknowledged:number;readonly rejected:number}[]}[];
+    readonly scope:string;readonly since:string;readonly elapsedMs:number;readonly gaps:readonly string[];
+    readonly sources:readonly {readonly sourceId:string;readonly resourceType:string; readonly operations:readonly {
+      readonly kind:OperationKind;readonly observations:number;readonly acknowledged:number;readonly rejected:number}[]}[]}
+};
+
+export function projectAuditError<C extends 'authorization'|'database'|'instrumentation'|'delivery'|'validation'>(error:unknown,context:{category:C;correlationId:string}):
+  Readonly<{category:C;code:string;correlationId:string}>;
+
+export function checkStorageConformance(store:StorageAdapter,event:AuditEvent,keys:VerificationKeys):Promise<Readonly<{kind:'storage';appended:true;roundTrip:boolean}>>;
+export function checkInstrumentationConformance<T>(source:InstrumentationAdapter<T>,trigger:()=>void|Promise<void>,expected:(event:T)=>boolean):Promise<Readonly<{kind:'instrumentation';observed:number;stopped:true}>>;
+export function checkDeliveryConformance<T>(delivery:DeliveryAdapter<T>,prepared:T,deliveryId:string):Promise<Readonly<{kind:'delivery';deliveryId:string;status:'pending'|'succeeded'}>>;
+
+export interface PolicyObligation {id:string;facts:Pick<AuditEventInput,'eventType'|'action'|'actor'|'resource'|'tenantId'|'operation'|'compliance'>;fields:readonly PolicyField[]}
+export function checkPolicyObligations(registry:PolicyRegistry,fixtures:readonly PolicyObligation[]):{
+  readonly satisfied:boolean;readonly obligations:readonly {readonly id:string;readonly fulfilled:boolean;readonly policy:PolicyReference}[]};
+
+export interface OutboxPolicyHistory<Auth> {load(credentials:Auth):Promise<{registry:PolicyRegistry;revisions:readonly (PolicyRevision & {readonly actorRef:string;readonly reasonCode:string})[]}>}
+declare const outboxPolicyResolverBrand:unique symbol;
+export interface OutboxPolicyResolver {readonly [outboxPolicyResolverBrand]:true;ready():Promise<void>; (envelope:unknown):Promise<PolicyDecision|undefined>}
+export function createPolicyBoundPostgresOutbox<Auth>(options:PostgresOutboxOptions & {policyHistory:OutboxPolicyHistory<Auth>;policyCredentials:Auth;policyRevision:PolicyRevision}):PostgresOutbox;
+export function createPostgresOutboxPolicyResolver<Auth>(options:{policyHistory:OutboxPolicyHistory<Auth>;policyCredentials:Auth}):OutboxPolicyResolver;
+
+export function verifyExport(content:string,manifest:ExportManifest,options:{keys:VerificationKeys;expectedCheckpoint:Checkpoint;tenantId:string}):
+  Readonly<{valid:true;checked:number}|{valid:false;reason:string}>;
+
+// Keep implementation-only declaration helpers private.
+export {};

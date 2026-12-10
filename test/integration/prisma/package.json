@@ -1,0 +1,21 @@
+{
+  "name": "auditweaver-prisma-qualification",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "generate": "prisma generate --schema schema.prisma",
+    "test:types": "node ../../../node_modules/typescript/bin/tsc -p tsconfig.json",
+    "test": "node --test qualification.test.js",
+    "test:mixed": "node --test mixed.test.js"
+  },
+  "devDependencies": {
+    "@prisma/client": "6.19.3",
+    "prisma": "6.19.3"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "deepmerge-ts": "8.0.2",
+      "effect": "3.22.1"
+    }
+  }
+}

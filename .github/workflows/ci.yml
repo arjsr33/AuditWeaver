@@ -1,0 +1,136 @@
+name: AuditWeaver CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm audit --audit-level=high
+      - run: npm pack --dry-run
+  databases:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Generate disposable database credential
+        shell: bash
+        run: |
+          audit_test_password="Aw_$(node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex'))")!"
+          echo "::add-mask::$audit_test_password"
+          echo "AUDIT_TEST_DB_PASSWORD=$audit_test_password" >> "$GITHUB_ENV"
+      - run: docker compose up -d --wait --wait-timeout 240
+      - name: Run ordinary live fixtures on all five services
+        shell: bash
+        run: |
+          fixtures=()
+          for file in test/integration/*.test.js; do
+            if [[ "$file" != "test/integration/permissions.test.js" ]]; then
+              fixtures+=("$file")
+            fi
+          done
+          node --test --test-reporter=tap --test-concurrency=2 "${fixtures[@]}" | tee "$RUNNER_TEMP/auditweaver-live.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/auditweaver-live.tap"
+        env:
+          AUDIT_INTEGRATION: '1'
+      - name: Install locked Prisma 6.19.3 qualification fixture
+        working-directory: test/integration/prisma
+        run: npm ci --ignore-scripts
+      - name: Generate isolated Prisma 6.19.3 client
+        working-directory: test/integration/prisma
+        run: npm run generate
+        env:
+          PRISMA_HIDE_UPDATE_MESSAGE: '1'
+      - name: Audit isolated Prisma qualification dependencies
+        working-directory: test/integration/prisma
+        run: npm audit --audit-level=high
+      - name: Verify generated Prisma client consumer types
+        working-directory: test/integration/prisma
+        run: npm run test:types
+      - name: Qualify Prisma statement observations on PostgreSQL
+        working-directory: test/integration/prisma
+        run: npm test
+        env:
+          AUDIT_INTEGRATION: '1'
+          AUDIT_INTEGRATION_DATABASES: postgres
+      - name: Qualify concurrent SQL and MongoDB source contexts
+        working-directory: test/integration/prisma
+        run: npm run test:mixed
+        env:
+          AUDIT_INTEGRATION: '1'
+          AUDIT_INTEGRATION_DATABASES: postgres,mongodb
+      - name: Qualify actual worker process and PostgreSQL recovery windows
+        if: matrix.node == 22
+        run: node test/integration/recovery/run.js
+      - name: Verify bounded retained-outbox capacity on the provisioned PostgreSQL
+        if: matrix.node == 22
+        run: node scripts/benchmark-capacity.js
+        env:
+          AUDIT_INTEGRATION: '1'
+      - name: Qualify synchronized standby promotion and checkpoint recovery
+        if: matrix.node == 22
+        run: node test/integration/failover/run.js
+      - name: Clean disposable databases
+        if: always()
+        run: docker compose down -v
+  database-permissions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Qualify retained-engine least privileges and authenticated MongoDB
+        run: node test/integration/permissions/run.js
+
+  release-evidence:
+    needs: [package, databases, database-permissions]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Pack and verify the exact archive after all qualification jobs succeed
+        run: node scripts/prepare-release.js
+      - name: Exercise the installed archive against disposable PostgreSQL
+        env:
+          AUDIT_INTEGRATION: '1'
+          AUDIT_INTEGRATION_DATABASES: postgres
+        run: |
+          export AUDIT_TEST_DB_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$AUDIT_TEST_DB_PASSWORD"
+          trap 'docker compose down -v' EXIT
+          docker compose up -d --wait --wait-timeout 180 postgres
+          archive=$(node -p "require('./artifacts/release/evidence.json').filename")
+          AUDIT_TEST_PACKAGE_ARCHIVE="$PWD/artifacts/release/$archive" node --test test/integration/application-consumer.test.js
+      - name: Retain the qualified archive and its checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: auditweaver-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/release/
+          if-no-files-found: error

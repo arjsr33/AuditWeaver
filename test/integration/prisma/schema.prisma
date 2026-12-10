@@ -1,0 +1,33 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "./node_modules/.auditweaver-prisma-client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Account {
+  id       String @id
+  secret   String
+  label    String
+  entries  Entry[]
+}
+
+model Entry {
+  id        String @id
+  accountId String
+  account   Account @relation(fields: [accountId], references: [id])
+  secret    String
+}
+
+model AuditEvent {
+  id     String @id
+  secret String
+}
+
+model AuditOutbox {
+  id     String @id
+  secret String
+}

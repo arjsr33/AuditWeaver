@@ -1,0 +1,28 @@
+{
+  "prisma": {
+    "clientVersion": "6.19.3",
+    "writes": ["create", "update", "delete"],
+    "optionalReads": ["findUnique", "findFirst", "findMany"],
+    "bulk": "unobserved",
+    "raw": "unobserved",
+    "nested": "outer supported statement only",
+    "transactions": "statement observations can survive business rollback",
+    "cursor": "enabled findMany calls only",
+    "stream": "unobserved",
+    "errors": "fixed statement error fact; original exception rethrown",
+    "bypasses": ["unextended client", "excluded or unregistered model", "other processes"]
+  },
+  "mongodb": {
+    "clientVersion": "7.10.0",
+    "writes": ["insertOne", "updateOne", "deleteOne"],
+    "optionalReads": ["findOne"],
+    "bulk": "unobserved",
+    "raw": "unobserved",
+    "nested": "no per-field observation",
+    "transactions": "wrapped statements only; no session commit or rollback observation",
+    "cursor": "unobserved",
+    "stream": "unobserved",
+    "errors": "fixed statement error fact; original exception rethrown",
+    "bypasses": ["original collection handle", "unregistered namespace", "other clients or processes"]
+  }
+}

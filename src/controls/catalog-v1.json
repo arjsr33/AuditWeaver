@@ -1,0 +1,29 @@
+{
+  "version": "2026-12-09.2",
+  "sourceCheckedAt": "2026-12-09",
+  "legalReview": "not_performed",
+  "controls": [
+    {
+      "id": "gdpr.minimisation",
+      "jurisdiction": "gdpr",
+      "reference": "Regulation (EU) 2016/679, Article 5(1)(c)",
+      "sources": ["https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng"],
+      "condition": "The organization determines the processing is in scope and approves a purpose-specific projection.",
+      "commencement": "Regulation applies from 2018-05-25.",
+      "implementation": "Use an event-specific policy with explicit field projections and a trusted tenant context.",
+      "evidence": "A signed event identifying the configured policy content hash and a field projection decision.",
+      "limit": "A projection decision cannot establish necessity or the lawfulness of the selected fields."
+    },
+    {
+      "id": "india.access_visibility",
+      "jurisdiction": "dpdpa",
+      "reference": "Digital Personal Data Protection Rules, 2025, rules 1(4) and 6(1)(c)",
+      "sources": ["https://www.meity.gov.in/static/uploads/2025/11/53450e6e5dc0bfa85ebd78686cadad39.pdf", "https://www.meity.gov.in/static/uploads/2025/11/c56ceae6c383460ca69577428d36828b.pdf", "https://www.meity.gov.in/static/uploads/2025/12/3c7ebbae0e5456f493f486e6845df86b.pdf"],
+      "condition": "The organization evaluates Data Fiduciary scope, phased commencement and which access paths require evidence.",
+      "commencement": "Rule 6 falls in the group scheduled to commence eighteen months after Gazette publication.",
+      "implementation": "Enable selected sensitive reads through a monitored client and a reviewed capture policy.",
+      "evidence": "A signed read observation identifying the configured policy content hash.",
+      "limit": "A monitored read cannot establish full coverage, effective alerting, investigation or remediation."
+    }
+  ]
+}

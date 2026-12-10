@@ -1,0 +1,105 @@
+{
+  "name": "auditweaver",
+  "version": "0.0.1",
+  "description": "Privacy-aware, verifiable audit events for Node.js with PostgreSQL, MySQL, MariaDB, MSSQL and MongoDB transports.",
+  "license": "MIT",
+  "author": "Arjun K",
+  "type": "commonjs",
+  "main": "./src/index.js",
+  "bin": {
+    "auditweaver": "./bin/auditweaver.js"
+  },
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./types/index.d.mts",
+        "default": "./src/index.mjs"
+      },
+      "require": {
+        "types": "./types/index.d.ts",
+        "default": "./src/index.js"
+      }
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "bin",
+    "src",
+    "types",
+    "examples",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "lint": "eslint src bin test scripts examples",
+    "test:types": "tsc --noEmit -p test/types/tsconfig.json",
+    "test:package": "node scripts/package-smoke.js",
+    "test:integration": "node --test test/integration/*.test.js",
+    "check": "npm run lint && npm test && npm run test:types && npm run test:package",
+    "pack:dry-run": "npm pack --dry-run"
+  },
+  "keywords": [
+    "audit",
+    "logging",
+    "privacy",
+    "gdpr",
+    "ccpa",
+    "dpdpa",
+    "compliance",
+    "express",
+    "mysql",
+    "postgresql",
+    "audit-trail",
+    "mariadb",
+    "mssql",
+    "mongodb",
+    "tamper-evident"
+  ],
+  "module": "./src/index.mjs",
+  "types": "./types/index.d.ts",
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@nestjs/common": "12.6.3",
+    "@nestjs/core": "12.6.3",
+    "@nestjs/platform-express": "12.6.3",
+    "@types/express": "5.0.6",
+    "@types/mssql": "12.3.0",
+    "@types/node": "26.6.6",
+    "@types/pg": "8.23.1",
+    "eslint": "9.39.5",
+    "express": "5.3.0",
+    "fastify": "5.12.8",
+    "globals": "17.13.0",
+    "mariadb": "3.5.4",
+    "mongodb": "7.10.0",
+    "mssql": "12.7.13",
+    "mysql2": "3.24.6",
+    "pg": "8.23.1",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "typescript": "7.0.2"
+  },
+  "peerDependencies": {
+    "rxjs": "7.8.2"
+  },
+  "peerDependenciesMeta": {
+    "rxjs": {
+      "optional": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arjsr33/AuditWeaver.git"
+  },
+  "homepage": "https://github.com/arjsr33/AuditWeaver#readme",
+  "bugs": {
+    "url": "https://github.com/arjsr33/AuditWeaver/issues"
+  }
+}

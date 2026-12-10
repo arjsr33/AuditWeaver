@@ -1,0 +1,242 @@
+'use strict';
+const crypto = require('node:crypto');
+const {compileRetention,selectRetention} = require('./policy/retention');
+const { reportSuppression, ensureOutsideSuppressionSink } = require('./suppression');
+const { applyPolicy, PolicySuppressionError } = require('./policy');
+const { normalizeOperation } = require('./operation');
+const {
+  normalizeClassification, normalizeConsumerRequest, resolvePreset, resolveRetention,
+  STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics
+} = require('./compliance');
+const { protectRequestContext, redactObject } = require('./redaction');
+const { assertRecord, text, snapshotJson, deepFreeze, keyBuffer } = require('./validation');
+const { guardSelectedChanges } = require('./changes');
+const { calculateHash, createCheckpoint } = require('./integrity');
+
+function snapshotInput(input, maxBytes) {
+  assertRecord(input, 'Audit event');
+  const field = Object.getOwnPropertyDescriptor(input, 'operation');
+  if (field && (!field.enumerable || !Object.hasOwn(field, 'value'))) throw new TypeError('Invalid operation property');
+  const operation = field ? normalizeOperation(field.value) : undefined;
+  const safe = snapshotJson(input, { maxBytes });
+  if (operation) safe.operation = operation;
+  return safe;
+}
+
+class AuditLogger {
+  #key;
+  #policyRegistry;
+  #suppressionSink;
+  #privacyKey;
+  #tail = Promise.resolve();
+  #pending = 0;
+  #closed = false;
+  #fault = null;
+  #sequence = 0;
+  #lastHash = null;
+  #checkpoint = null;
+
+  constructor(options = {}) {
+    assertRecord(options, 'options');
+    if (!options.transport || typeof options.transport.append !== 'function') throw new TypeError('AuditLogger requires a transport with append(event)');
+    this.#policyRegistry = options.policyRegistry;
+    this.#suppressionSink = options.suppressionSink;
+    if (this.#suppressionSink!==undefined && (!this.#policyRegistry || typeof this.#suppressionSink!=='function')) {
+      throw new TypeError('Suppression evidence requires a callback and a policy registry');
+    }
+    this.#key = keyBuffer(options.integrityKey);
+    this.#privacyKey = options.pseudonymizationKey ? keyBuffer(options.pseudonymizationKey, 'pseudonymizationKey') :
+      crypto.createHmac('sha256', this.#key).update('auditweaver:pseudonymization:v2').digest();
+    this.pseudonymScope = options.pseudonymScope ?? 'logger';
+    if (!['tenant','logger'].includes(this.pseudonymScope)) throw new TypeError('Invalid pseudonym scope');
+    if (this.pseudonymScope === 'tenant') this.privacyKeyId = text(options.privacyKeyId, 'privacyKeyId', 100);
+    else if (options.privacyKeyId !== undefined) throw new TypeError('A privacy key ID requires tenant pseudonyms');
+    this.transport = options.transport;
+    this.serviceName = text(options.serviceName ?? 'unknown-service', 'serviceName', 120);
+    this.environment = text(options.environment ?? process.env.NODE_ENV ?? 'development', 'environment', 50);
+    this.tenantId = text(options.tenantId, 'tenantId', 200, true);
+    this.keyId = text(options.keyId ?? 'default', 'keyId', 100);
+    this.streamId = crypto.randomUUID();
+    this.jurisdictions = validateJurisdictions(options.jurisdictions ?? []);
+    this.redaction = deepFreeze(snapshotJson(options.redaction ?? {}));
+    this.retentionPolicies = deepFreeze(snapshotJson({ ...STARTER_RETENTION_POLICIES, ...(options.retentionPolicies ?? {}) }));
+    this.retentionSchedule = compileRetention(options.retentionSchedule,this.retentionPolicies);
+    this.now = options.now ?? (() => new Date());
+    if (typeof this.now !== 'function') throw new TypeError('now must be a function');
+    this.captureRawRequestIdentifiers = options.captureRawRequestIdentifiers === true;
+    this.maxEventBytes = options.maxEventBytes ?? 262144;
+    this.maxPending = options.maxPending ?? 1000;
+    for (const name of ['maxEventBytes', 'maxPending']) {
+      if (!Number.isSafeInteger(this[name]) || this[name] < 1) throw new TypeError(`${name} must be a positive safe integer`);
+    }
+    Object.freeze(this);
+  }
+
+  async log(input = {}) {
+    ensureOutsideSuppressionSink();
+    if (this.#closed) throw new Error('AuditLogger is closed');
+    if (this.#fault) throw new Error('Audit stream stopped after a persistence failure; reconcile storage and create a new logger', { cause: this.#fault });
+    if (this.#pending >= this.maxPending) throw new Error('AuditLogger backpressure: maxPending exceeded');
+    const safe = snapshotInput(input, this.maxEventBytes);
+    assertRecord(safe, 'Audit event');
+    let event;
+    try { event = this.#normalize(safe); }
+    catch (error) {
+      if (error instanceof PolicySuppressionError && this.#suppressionSink) {
+        this.#pending++;
+        const observed = this.#tail.then(()=>reportSuppression(this.#suppressionSink,error.decision));
+        this.#tail = observed.then(()=>undefined,()=>undefined).finally(()=>{this.#pending--;});
+        await observed;
+      }
+      throw error;
+    }
+    this.#pending++;
+    const write = this.#tail.then(async () => {
+      if (this.#fault) throw new Error('Audit stream stopped after a persistence failure', { cause: this.#fault });
+      const finalEvent = {
+        ...event,
+        integrity: { algorithm: 'hmac-sha256', keyId: this.keyId, streamId: this.streamId,
+          sequence: this.#sequence + 1, prevHash: this.#lastHash }
+      };
+      finalEvent.integrity.hash = calculateHash(finalEvent, this.#key);
+      if (Buffer.byteLength(JSON.stringify(finalEvent)) > this.maxEventBytes) throw new RangeError('Signed event exceeds maxEventBytes');
+      deepFreeze(finalEvent);
+      try {
+        await this.transport.append(finalEvent);
+      } catch (error) {
+        // A rejected write may have committed. Do not retry or reuse sequence numbers.
+        this.#fault = error instanceof Error ? error : new Error('Audit transport rejected the write');
+        throw error;
+      }
+      this.#sequence++;
+      this.#lastHash = finalEvent.integrity.hash;
+      this.#checkpoint = createCheckpoint(finalEvent);
+      return finalEvent;
+    });
+    this.#tail = write.then(() => undefined, () => undefined).finally(() => { this.#pending--; });
+    return write;
+  }
+
+  #normalize(input) {
+    const allowed = new Set(['eventType', 'action', 'classification', 'severity', 'actor', 'subject', 'resource', 'request', 'outcome', 'data', 'metadata', 'consumerRequest', 'compliance', 'retention', 'tenantId', 'correlationId', 'operation']);
+    for (const field of Object.keys(input)) if (!allowed.has(field)) throw new TypeError('Unknown audit event field');
+    if (!this.#policyRegistry && input.data && Object.hasOwn(input.data, 'selectedChanges')) {
+      throw new TypeError('Selected change values require a configured capture policy');
+    }
+    if (input.data && Object.hasOwn(input.data, 'selectedChanges')) guardSelectedChanges(input.data,this.redaction);
+    const now = this.now();
+    if (!(now instanceof Date) || !Number.isFinite(now.getTime()) || now.getUTCFullYear() < 1000 || now.getUTCFullYear() > 9999) throw new TypeError('now() must return a valid Date in years 1000–9999');
+    const classification = normalizeClassification(input.classification);
+    const eventType = text(input.eventType, 'eventType', 150);
+    const severity = input.severity ?? 'low';
+    if (!['low', 'medium', 'high', 'critical'].includes(severity)) throw new TypeError('Invalid severity');
+    for (const name of ['actor', 'subject', 'resource', 'request', 'outcome', 'metadata', 'compliance', 'retention']) {
+      if (input[name] != null) assertRecord(input[name], name);
+    }
+    for (const name of ['actor', 'subject', 'resource']) {
+      if (input[name]?.id != null) text(input[name].id, `${name}.id`, 200);
+    }
+    const compliance = input.compliance ?? {};
+    const preset = resolvePreset(classification, compliance);
+    const jurisdictions = validateJurisdictions(compliance.jurisdictions ?? this.jurisdictions);
+    const basisHints = Object.fromEntries(jurisdictions.map((name) => [name, preset.basisHints[name] ?? 'review_required']));
+    // Persistence acknowledgement cannot establish the business operation's result.
+    if (input.operation && input.outcome?.result !== undefined && input.outcome.result !== input.operation.result) {
+      throw new TypeError('Outcome conflicts with operation result');
+    }
+    const outcome = { ...(input.outcome ?? {}), result: input.outcome?.result ?? input.operation?.result ?? 'unknown' };
+    for (const name of Object.keys(outcome)) if (!['result', 'httpStatus', 'durationMs', 'reasonCode'].includes(name)) throw new TypeError('Unknown outcome field');
+    if (!['success', 'failure', 'denied', 'error', 'unknown'].includes(outcome.result)) throw new TypeError('Invalid outcome.result');
+    if (outcome.httpStatus !== undefined && (!Number.isInteger(outcome.httpStatus) || outcome.httpStatus < 100 || outcome.httpStatus > 599)) throw new TypeError('Invalid outcome.httpStatus');
+    if (outcome.durationMs !== undefined && (typeof outcome.durationMs !== 'number' || outcome.durationMs < 0)) throw new TypeError('Invalid outcome.durationMs');
+    if (outcome.reasonCode != null) text(outcome.reasonCode, 'outcome.reasonCode', 150);
+    const tenantId = input.tenantId ?? this.tenantId;
+    const tenantScoped = this.pseudonymScope === 'tenant';
+    if (tenantScoped) text(tenantId,'trusted tenant for pseudonymization',200);
+    const purposeKey = purpose => tenantScoped
+      ? crypto.createHmac('sha256',this.#privacyKey).update(JSON.stringify(['auditweaver:tenant-key:v1',this.privacyKeyId,tenantId,purpose])).digest()
+      : this.#privacyKey;
+    const protect = (value,purpose) => redactObject(value, this.redaction, purposeKey(purpose));
+    const consumerRequest = normalizeConsumerRequest(input.consumerRequest);
+    if (classification === 'consumer_request' && !consumerRequest) throw new TypeError('consumer_request events require consumerRequest');
+    const event = {
+      schemaVersion: 2, eventId: crypto.randomUUID(), eventType,
+      ...(input.operation ? { operation: input.operation } : {}),
+      ...(input.correlationId === undefined ? {} : { correlationId: text(input.correlationId, 'correlationId', 200) }),
+      action: text(input.action ?? eventType.replace(/\./gu, '_'), 'action', 150), classification, severity,
+      service: this.serviceName, environment: this.environment,
+      ...(input.tenantId != null || this.tenantId ? { tenantId: text(input.tenantId ?? this.tenantId, 'tenantId', 200) } : {}),
+      actor: protect(input.actor ?? null,'actor'), subject: protect(input.subject ?? null,'subject'), resource: protect(input.resource ?? null,'resource'),
+      request: protectRequestContext(input.request ?? {}, purposeKey('request'), { ...this.redaction, captureRawRequestIdentifiers: this.captureRawRequestIdentifiers }),
+      outcome: { ...outcome, ...(outcome.reasonCode ? { reasonCode: protect({ reasonCode: outcome.reasonCode },'outcome').reasonCode } : {}) },
+      data: protect(input.data ?? null,'data'), metadata: protect(input.metadata ?? null,'metadata'),
+      ...(tenantScoped ? {privacy:{pseudonymScope:'tenant',derivation:'hmac-sha256-v1',keyId:this.privacyKeyId}} : {}),
+      consumerRequest: consumerRequest ? {
+        ...redactObject(consumerRequest, { ...this.redaction, maxObjectKeys: 20 }, purposeKey('consumer_request')),
+        type: consumerRequest.type, phase: consumerRequest.phase, decision: consumerRequest.decision,
+        requestedAt: consumerRequest.requestedAt, respondedAt: consumerRequest.respondedAt
+      } : null,
+      compliance: { jurisdictions, purposeCode: text(preset.purposeCode, 'purposeCode', 120), basisHints,
+        ...(compliance.policyVersion ? { policyVersion: text(compliance.policyVersion, 'policyVersion', 100) } : {}) },
+      retention: resolveRetention({ classification, now, retention: selectRetention(this.retentionSchedule,input), retentionPolicies: this.retentionPolicies }),
+      createdAt: now.toISOString()
+    };
+    if (new Date(event.retention.retainUntil).getUTCFullYear() > 9999) throw new RangeError('Retention must end within year 9999');
+    const prepared = this.#policyRegistry === undefined ? event :
+      applyPolicy(this.#policyRegistry, event, purposeKey('policy'), {
+        actorType: input.actor?.type, actorRole: input.actor?.role, resourceType: input.resource?.type
+      });
+    return snapshotJson(prepared, { maxBytes: this.maxEventBytes });
+  }
+
+  async #classified(event, classification, defaults = {}) {
+    const safe = snapshotInput(event, this.maxEventBytes);
+    assertRecord(safe, 'Audit event');
+    return this.log({ ...defaults, ...(safe.operation ? { outcome: { result: safe.operation.result } } : {}), ...safe, classification });
+  }
+  logSecurityEvent(event = {}) { return this.#classified(event, 'security', { severity: 'medium', outcome: { result: 'failure' } }); }
+  logAdminAction(event = {}) { return this.#classified(event, 'admin_change', { severity: 'medium' }); }
+  logDataAccess(event = {}) { return this.#classified(event, 'data_access'); }
+  logConsentEvent(event = {}) { return this.#classified(event, 'consent'); }
+  logDataSubjectRequest(event = {}) { return this.#classified(event, 'consumer_request'); }
+  logBreachEvent(event = {}) { return this.#classified(event, 'breach', { severity: 'high' }); }
+  async query(filters = {}) {
+    if (typeof this.transport.query !== 'function') throw new Error('The configured transport does not support querying');
+    return this.transport.query(filters);
+  }
+  async purgeExpired(referenceDate = new Date()) {
+    if (typeof this.transport.purgeExpired !== 'function') throw new Error('The configured transport does not support purgeExpired');
+    await this.flush();
+    return this.transport.purgeExpired(referenceDate);
+  }
+  async getConsumerRequestMetrics(filters = {}) {
+    if (Object.hasOwn(filters, 'limit') || Object.hasOwn(filters, 'offset')) throw new TypeError('Metrics use automatic pagination; do not pass limit or offset');
+    const events = [];
+    for (let offset = 0; offset <= 100000; offset += 1000) {
+      const limit = offset === 100000 ? 1 : 1000;
+      const page = await this.query({ ...filters, classification: 'consumer_request', offset, limit });
+      if (events.length + page.length > 100000) break;
+      events.push(...page);
+      if (page.length < limit) return summarizeConsumerRequestMetrics(events);
+    }
+    throw new RangeError('Metrics exceed 100000 events; use a narrower reporting window');
+  }
+  getCheckpoint() { return this.#checkpoint ? { ...this.#checkpoint } : null; }
+  async flush() {
+    ensureOutsideSuppressionSink();
+    await this.#tail;
+    if (this.#fault) throw new Error('Audit stream has a persistence failure', { cause: this.#fault });
+    if (typeof this.transport.flush === 'function') await this.transport.flush();
+  }
+  async close() { ensureOutsideSuppressionSink(); this.#closed = true; await this.flush(); }
+}
+
+function validateJurisdictions(value) {
+  if (!Array.isArray(value) || value.some((name) => !['gdpr', 'ccpa', 'dpdpa'].includes(name)) || new Set(value).size !== value.length) {
+    throw new TypeError('jurisdictions must be a unique array of gdpr, ccpa, dpdpa');
+  }
+  return Object.freeze([...value]);
+}
+
+function createAuditLogger(options) { return new AuditLogger(options); }
+module.exports = { AuditLogger, createAuditLogger };

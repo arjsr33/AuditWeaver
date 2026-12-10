@@ -1,0 +1,100 @@
+'use strict';
+
+const { createPolicyRegistry } = require('../policy');
+const { assertSafeIdentifier } = require('../transports/shared');
+const { deepFreeze } = require('../validation');
+
+function table(schema, name) {
+  assertSafeIdentifier(schema); assertSafeIdentifier(name);
+  return '"' + schema + '"."' + name + '"';
+}
+
+function buildPostgresPolicySchema({schemaName='public',tableName='audit_policy_history'}={}) {
+  const name = table(schemaName,tableName);
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+    revision integer PRIMARY KEY CHECK (revision BETWEEN 1 AND 256),
+    revision_id UUID NOT NULL UNIQUE,
+    actor_ref VARCHAR(100) NOT NULL,
+    reason_code VARCHAR(100) NOT NULL,
+    content_hash CHAR(64) NOT NULL,
+    policy_json TEXT NOT NULL CHECK (octet_length(policy_json) <= 65536),
+    recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+  );
+  CREATE OR REPLACE FUNCTION "${schemaName}"."${tableName}_immutable"() RETURNS trigger LANGUAGE plpgsql AS $body$
+  BEGIN RAISE EXCEPTION 'Policy history is append-only'; END;
+  $body$;
+  DROP TRIGGER IF EXISTS "auditweaver_policy_immutable" ON ${name};
+  CREATE TRIGGER "auditweaver_policy_immutable" BEFORE UPDATE OR DELETE OR TRUNCATE ON ${name}
+    FOR EACH STATEMENT EXECUTE FUNCTION "${schemaName}"."${tableName}_immutable"();`;
+}
+
+function ref(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u.test(value)) throw new TypeError('Invalid policy administration reference');
+  return value;
+}
+function restore(rows) {
+  const registry = createPolicyRegistry();
+  for (const [i,row] of rows.entries()) {
+    const policy = registry.register(JSON.parse(row.policy_json));
+    if (row.revision !== i+1 || policy.contentHash !== row.content_hash) throw new Error('Policy history failed verification');
+    registry.activate(policy.id,policy.version);
+  }
+  return registry;
+}
+
+function createPostgresPolicyHistory({pool,authorize,schemaName='public',tableName='audit_policy_history'}={}) {
+  if (typeof pool?.connect !== 'function' || typeof authorize !== 'function') throw new TypeError('Policy history requires a pool and authorization');
+  const name = table(schemaName,tableName);
+  const select = `SELECT revision, revision_id, actor_ref, reason_code, content_hash, policy_json FROM ${name} ORDER BY revision LIMIT 257`;
+  async function identity(action, credentials) {
+    try { return ref(await authorize(action, credentials)); }
+    catch { throw new Error('Policy history authorization denied'); }
+  }
+  async function use(work) {
+    let client;
+    let failed = false;
+    try { client = await pool.connect(); return await work(client); }
+    catch { failed = true; throw new Error('Policy history operation failed; reconcile using the revision ID'); }
+    finally { if (client) client.release(failed); }
+  }
+  return Object.freeze({
+    async activate({revisionId,expectedRevision,reasonCode,policy}, credentials) {
+      const actor = await identity('activate',credentials);
+      ref(reasonCode);
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= 256 ||
+        typeof revisionId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(revisionId)) throw new TypeError('Invalid policy revision');
+      const validated = createPolicyRegistry().register(policy);
+      const normalized = JSON.stringify({id:validated.id,version:validated.version,rules:validated.rules});
+      return use(async client => {
+        await client.query('BEGIN');
+        // Locking serializes the first append as well as later optimistic revisions.
+        await client.query(`LOCK TABLE ${name} IN SHARE ROW EXCLUSIVE MODE`);
+        const {rows} = await client.query(select);
+        const restored = restore(rows);
+        const prior = rows.find(row=>row.revision_id===revisionId);
+        if (prior) {
+          if (prior.revision!==expectedRevision+1 || prior.content_hash!==validated.contentHash || prior.actor_ref!==actor || prior.reason_code!==reasonCode) throw new Error('Revision conflict');
+        } else {
+          if (expectedRevision !== rows.length) throw new Error('Revision conflict');
+          restored.register(JSON.parse(normalized));
+          restored.activate(validated.id,validated.version);
+          await client.query(`INSERT INTO ${name} (revision,revision_id,actor_ref,reason_code,content_hash,policy_json) VALUES ($1,$2,$3,$4,$5,$6)`,
+            [rows.length+1,revisionId,actor,reasonCode,validated.contentHash,normalized]);
+        }
+        await client.query('COMMIT');
+        return deepFreeze({revision:expectedRevision+1,revisionId,contentHash:validated.contentHash});
+      });
+    },
+    async load(credentials) {
+      await identity('read',credentials);
+      return use(async client => {
+        const {rows} = await client.query(select);
+        const registry = restore(rows);
+        const revisions = deepFreeze(rows.map(row=>({revision:row.revision,revisionId:row.revision_id,
+          actorRef:row.actor_ref,reasonCode:row.reason_code,contentHash:row.content_hash})));
+        return Object.freeze({registry,revisions});
+      });
+    }
+  });
+}
+module.exports = {buildPostgresPolicySchema,createPostgresPolicyHistory};
