@@ -10,10 +10,12 @@ const HASHABLE_KEYS = new Set([
   'dob', 'dateofbirth', 'aadhar', 'aadhaar', 'pan', 'passport', 'ssn', 'taxid'
 ]);
 const REDACT_ONLY_KEYS = new Set([
-  'password', 'passwd', 'pwd', 'currentpassword', 'newpassword', 'confirmpassword',
-  'token', 'refreshtoken', 'accesstoken', 'idtoken', 'secret', 'clientsecret',
-  'apikey', 'privatekey', 'signingkey', 'integritykey', 'pseudonymizationkey',
-  'connectionstring', 'credentials', 'otp', 'verificationcode', 'authorization',
+  'password', 'passwd', 'pwd', 'currentpassword', 'newpassword', 'confirmpassword', 'dbpassword', 'passphrase',
+  'token', 'refreshtoken', 'accesstoken', 'idtoken', 'authtoken', 'bearertoken', 'csrftoken', 'xsrftoken', 'jwt',
+  'secret', 'clientsecret', 'secretkey', 'webhooksecret', 'sessionsecret', 'sessionid',
+  'apikey', 'xapikey', 'xauthtoken', 'privatekey', 'signingkey', 'integritykey', 'pseudonymizationkey',
+  'encryptionkey', 'masterkey', 'connectionstring', 'databaseurl', 'credentials',
+  'otp', 'totp', 'mfacode', 'verificationcode', 'recoverycode', 'authorization',
   'proxyauthorization', 'cookie', 'setcookie', 'sessiontoken'
 ]);
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -202,5 +204,5 @@ module.exports = {
   isPseudonymizedKey: (key) => HASHABLE_KEYS.has(normalizeKey(key)),
   isMandatorySecretKey: (name) => REDACT_ONLY_KEYS.has(normalizeKey(name)),
   DEFAULT_REDACTION_OPTIONS: DEFAULT_OPTIONS,
-  compact, createDigest, getIpPrefix, protectRequestContext, redactObject, stripQueryString
+  compact, createDigest, getIpPrefix, normalizeOptions, protectRequestContext, redactObject, stripQueryString
 };

@@ -249,8 +249,23 @@ function summarizeConsumerRequestMetrics(events = []) {
   return metrics;
 }
 
+function validateRetentionPolicies(retentionPolicies) {
+  object(retentionPolicies, 'retentionPolicies');
+  const allowed = new Set(['years', 'months', 'days', 'hours', 'note', 'policyVersion']);
+  const reference = new Date('2026-01-01T00:00:00.000Z');
+  for (const [key, policy] of Object.entries(retentionPolicies)) {
+    text(key, 'retention policy key', 64);
+    object(policy, 'retention policy');
+    if (Object.keys(policy).some((field) => !allowed.has(field))) throw new TypeError('Unknown retention policy field');
+    const end = addDuration(reference, policy);
+    if (end.getUTCFullYear() > 9999) throw new RangeError('Retention must end within year 9999');
+    if (policy.note !== undefined) text(policy.note, 'retention.note', 1000);
+    if (policy.policyVersion !== undefined) text(policy.policyVersion, 'retention.policyVersion', 100);
+  }
+}
+
 module.exports = {
   COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES, STARTER_RETENTION_POLICIES,
   normalizeClassification, normalizeConsumerRequest, resolvePreset, resolveRetention,
-  summarizeConsumerRequestMetrics
+  summarizeConsumerRequestMetrics, validateRetentionPolicies
 };

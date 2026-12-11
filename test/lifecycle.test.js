@@ -17,6 +17,9 @@ test('lifecycle requires separate authorization, verification and dedicated tran
   assert.throws(() => createPostgresLifecycle(config({ pool: { query() {} } })), TypeError);
   assert.throws(() => createPostgresLifecycle(config({ timeoutMs: 0 })), TypeError);
   assert.throws(() => createPostgresLifecycle(config({ lockTimeoutMs: 6000 })), TypeError);
+  assert.throws(() => createPostgresLifecycle(config({ maxEventBytes: 0 })), TypeError);
+  assert.throws(() => createPostgresLifecycle(config({ maxEventBytes: 16 * 1024 * 1024 + 1 })), TypeError);
+  assert.equal(Object.isFrozen(createPostgresLifecycle(config({ maxEventBytes: 512 * 1024 }))), true);
   assert.equal(Object.isFrozen(createPostgresLifecycle(config())), true);
 });
 

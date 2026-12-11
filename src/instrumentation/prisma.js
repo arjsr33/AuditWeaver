@@ -63,7 +63,7 @@ function configuration(options) {
     sourceId: text(options.sourceId ?? 'prisma', 'Prisma audit sourceId', 200), onAuditError: options.onAuditError };
 }
 
-/** Experimental statement observations only; no arguments, results or driver errors are captured. */
+/** Statement observations for Prisma 6.19.3 only; no arguments, results or driver errors are captured. */
 function createPrismaAuditExtension(emit, options) {
   if (typeof emit !== 'function') throw new TypeError('Prisma audit extension requires a trusted event emitter');
   const config = configuration(options);

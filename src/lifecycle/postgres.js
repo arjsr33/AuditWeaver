@@ -83,11 +83,12 @@ function sqlState(error) {
 }
 
 function createPostgresLifecycle({ pool, authorize, verify, schemaName = 'public', tableName = 'audit_events',
-  registryTable = 'audit_lifecycle', timeoutMs = 5000, lockTimeoutMs = 2000 } = {}) {
+  registryTable = 'audit_lifecycle', timeoutMs = 5000, lockTimeoutMs = 2000, maxEventBytes = 16 * 1024 * 1024 } = {}) {
   if (!pool || typeof pool.connect !== 'function') throw new TypeError('Lifecycle requires a pg pool with dedicated connect() clients');
   if (typeof authorize !== 'function' || typeof verify !== 'function') throw new TypeError('Lifecycle requires explicit authorization and synchronous envelope verification');
   assertSafeIdentifier(schemaName); assertSafeIdentifier(tableName); assertSafeIdentifier(registryTable);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 30000 || !Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 100 || lockTimeoutMs > timeoutMs) throw new TypeError('Invalid lifecycle timeout bounds');
+  if (!Number.isSafeInteger(maxEventBytes) || maxEventBytes < 1 || maxEventBytes > 16 * 1024 * 1024) throw new TypeError('Invalid lifecycle maxEventBytes bound');
   const target = `${schemaName}.${tableName}`;
   const auditTable = `"${schemaName}"."${tableName}"`;
   const registry = `"${schemaName}"."${registryTable}"`;
@@ -174,7 +175,7 @@ function createPostgresLifecycle({ pool, authorize, verify, schemaName = 'public
         if (!release && scope.eventId !== undefined) {
           const selected = await client.query(`SELECT event_json FROM ${auditTable} WHERE tenant_id = $1 AND event_id = $2 FOR KEY SHARE`, [scope.tenantId, scope.eventId]);
           if (selected?.rows?.length !== 1) throw new Error('Unverifiable lifecycle event scope');
-          const event = deepFreeze(snapshotJson(JSON.parse(selected.rows[0].event_json), { maxBytes: 262144, rejectUnsafeKeys: true }));
+          const event = deepFreeze(snapshotJson(JSON.parse(selected.rows[0].event_json), { maxBytes: maxEventBytes, rejectUnsafeKeys: true }));
           if (verify(event) !== true || event.tenantId !== scope.tenantId || event.eventId !== scope.eventId) throw new Error('Unverifiable lifecycle event scope');
         }
         await append(client, kind, scope, evidence);
@@ -216,7 +217,7 @@ function createPostgresLifecycle({ pool, authorize, verify, schemaName = 'public
             ORDER BY e.created_at, e.event_id LIMIT $3 FOR UPDATE OF e`, [scope.tenantId, scope.cutoff, scope.limit, target]);
           if (!Array.isArray(selected?.rows)) throw new Error('Invalid lifecycle candidate result');
           for (const row of selected.rows) {
-            const event = deepFreeze(snapshotJson(JSON.parse(row.event_json), { maxBytes: 262144, rejectUnsafeKeys: true }));
+            const event = deepFreeze(snapshotJson(JSON.parse(row.event_json), { maxBytes: maxEventBytes, rejectUnsafeKeys: true }));
             if (verify(event) !== true || event.eventId !== row.event_id || event.tenantId !== scope.tenantId || event.retention?.legalHold !== false ||
               dateValue(event.retention?.retainUntil).toISOString() > scope.cutoff) throw new Error('Lifecycle envelope validation failed');
             const integrity = event.integrity;

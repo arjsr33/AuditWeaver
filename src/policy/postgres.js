@@ -42,10 +42,26 @@ function restore(rows) {
   return registry;
 }
 
-function createPostgresPolicyHistory({pool,authorize,schemaName='public',tableName='audit_policy_history'}={}) {
+function timeoutLimit(value) {
+  if (!Number.isSafeInteger(value) || value < 1 || value > 86400000) throw new TypeError('Policy history timeouts require bounded positive integers');
+  return value;
+}
+
+function createPostgresPolicyHistory({pool,authorize,schemaName='public',tableName='audit_policy_history',statementTimeoutMs,lockTimeoutMs}={}) {
   if (typeof pool?.connect !== 'function' || typeof authorize !== 'function') throw new TypeError('Policy history requires a pool and authorization');
+  if (statementTimeoutMs !== undefined) timeoutLimit(statementTimeoutMs);
+  if (lockTimeoutMs !== undefined) timeoutLimit(lockTimeoutMs);
   const name = table(schemaName,tableName);
   const select = `SELECT revision, revision_id, actor_ref, reason_code, content_hash, policy_json FROM ${name} ORDER BY revision LIMIT 257`;
+  const timeoutExpressions = [];
+  const timeoutValues = [];
+  for (const [setting, value] of [['statement_timeout', statementTimeoutMs], ['lock_timeout', lockTimeoutMs]]) {
+    if (value !== undefined) {
+      timeoutValues.push(`${value}ms`);
+      timeoutExpressions.push(`set_config('${setting}', $${timeoutValues.length}, TRUE)`);
+    }
+  }
+  const timeoutStatement = timeoutExpressions.length ? `SELECT ${timeoutExpressions.join(', ')}` : null;
   async function identity(action, credentials) {
     try { return ref(await authorize(action, credentials)); }
     catch { throw new Error('Policy history authorization denied'); }
@@ -67,6 +83,7 @@ function createPostgresPolicyHistory({pool,authorize,schemaName='public',tableNa
       const normalized = JSON.stringify({id:validated.id,version:validated.version,rules:validated.rules});
       return use(async client => {
         await client.query('BEGIN');
+        if (timeoutStatement) await client.query(timeoutStatement, [...timeoutValues]);
         // Locking serializes the first append as well as later optimistic revisions.
         await client.query(`LOCK TABLE ${name} IN SHARE ROW EXCLUSIVE MODE`);
         const {rows} = await client.query(select);
@@ -88,7 +105,15 @@ function createPostgresPolicyHistory({pool,authorize,schemaName='public',tableNa
     async load(credentials) {
       await identity('read',credentials);
       return use(async client => {
-        const {rows} = await client.query(select);
+        let rows;
+        if (timeoutStatement) {
+          await client.query('BEGIN');
+          await client.query(timeoutStatement, [...timeoutValues]);
+          ({rows} = await client.query(select));
+          await client.query('COMMIT');
+        } else {
+          ({rows} = await client.query(select));
+        }
         const registry = restore(rows);
         const revisions = deepFreeze(rows.map(row=>({revision:row.revision,revisionId:row.revision_id,
           actorRef:row.actor_ref,reasonCode:row.reason_code,contentHash:row.content_hash})));

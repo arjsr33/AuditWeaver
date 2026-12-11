@@ -1,4 +1,4 @@
-# Experimental Prisma statement observation
+# Prisma 6.19.3 statement observation
 
 Use `createPrismaAuditExtension` with Prisma Client 6.19.3 and PostgreSQL. It records the explicitly selected statement operations below. A later transaction rollback can undo a successful statement.
 

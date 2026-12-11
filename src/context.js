@@ -20,6 +20,7 @@ const ACTOR_FIELDS = new Set(['type', 'id', 'role']);
 const OVERRIDE_FIELDS = new Set(['tenantId', 'actor', 'correlationId']);
 const UNSAFE_FIELDS = new Set(['__proto__', 'prototype', 'constructor']);
 const MAX_QUERY_BYTES = 8 * 1024 * 1024;
+const DETACHED = new WeakMap();
 
 function dataRecord(value, allowed, required) {
   if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value) ||
@@ -200,7 +201,14 @@ function createAuditContext() {
 
     }
   };
-  return Object.freeze(api);
+  const frozen = Object.freeze(api);
+  DETACHED.set(frozen, (input, callback) => storage.exit(() => frozen.run(input, callback)));
+  return frozen;
 }
 
-module.exports = { createAuditContext };
+function runDetachedContext(context, input, callback) {
+  const runner = DETACHED.get(context);
+  return runner ? runner(input, callback) : context.run(input, callback);
+}
+
+module.exports = { createAuditContext, runDetachedContext };

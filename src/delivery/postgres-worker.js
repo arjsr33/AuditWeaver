@@ -58,7 +58,7 @@ function createPostgresOutboxWorker(options = {}) {
   const { pool, schemaName = 'public', outboxTableName = 'audit_outbox', auditTableName = 'audit_events',
     progressTableName = 'outbox_progress', streamTableName = 'outbox_streams',
     maxEvents = 100, maxBytes = 262144, maxAttempts = 5, baseDelayMs = 100, maxDelayMs = 30000,
-    leaseMs = 30000, maxElapsedMs = 86400000 } = options;
+    leaseMs = 30000, maxElapsedMs = 86400000, statementTimeoutMs, lockTimeoutMs } = options;
   if (!pool || typeof pool.connect !== 'function') throw new TypeError('Outbox worker requires an authoritative PostgreSQL pool');
   for (const name of [schemaName, outboxTableName, auditTableName, progressTableName, streamTableName]) assertSafeIdentifier(name);
   const streamId = uuid(options.streamId);
@@ -73,6 +73,17 @@ function createPostgresOutboxWorker(options = {}) {
   limit(maxEvents, 1, 1000); limit(maxBytes, 4096, 16 * 1024 * 1024); limit(maxAttempts, 1, 100);
   limit(baseDelayMs, 1, 86400000); limit(maxDelayMs, baseDelayMs, 86400000);
   limit(leaseMs, 100, 86400000); limit(maxElapsedMs, 100, 365 * 86400000);
+  if (statementTimeoutMs !== undefined) limit(statementTimeoutMs, 1, 86400000);
+  if (lockTimeoutMs !== undefined) limit(lockTimeoutMs, 1, 86400000);
+  const timeoutExpressions = [];
+  const timeoutValues = [];
+  for (const [setting, value] of [['statement_timeout', statementTimeoutMs], ['lock_timeout', lockTimeoutMs]]) {
+    if (value !== undefined) {
+      timeoutValues.push(`${value}ms`);
+      timeoutExpressions.push(`set_config('${setting}', $${timeoutValues.length}, TRUE)`);
+    }
+  }
+  const timeoutStatement = timeoutExpressions.length ? `SELECT ${timeoutExpressions.join(', ')}` : null;
   const now = options.now ?? (() => new Date());
   if (typeof now !== 'function') throw new TypeError('Worker now must be a function');
   const clock = () => dateValue(now()).toISOString();
@@ -89,6 +100,7 @@ function createPostgresOutboxWorker(options = {}) {
     try {
       if ((await client.query('BEGIN'))?.command !== 'BEGIN') throw failure('AUDIT_WORKER_TRANSACTION_UNKNOWN', 'unknown');
       begun = true;
+      if (timeoutStatement) await client.query(timeoutStatement, [...timeoutValues]);
       value = await work(client);
       commitSent = true;
       if ((await client.query('COMMIT'))?.command !== 'COMMIT') throw failure('AUDIT_WORKER_COMMIT_UNKNOWN', 'unknown');

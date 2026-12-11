@@ -15,12 +15,23 @@ function decodedRows(content,format) {
   });
 }
 
+const MANIFEST_KEYS = ['bytes', 'checkpoint', 'count', 'format', 'policies', 'sha256', 'streamId', 'tenantId', 'version'];
+const CHECKPOINT_KEYS = ['hash', 'sequence', 'streamId'];
+
+function hasExactKeys(value, expected) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const keys = Object.keys(value).sort();
+  return keys.length === expected.length && keys.every((key, index) => key === expected[index]);
+}
+
 function verifyExport(content,rawManifest,{keys,expectedCheckpoint,tenantId}={}) {
   function invalid(reason){return Object.freeze({valid:false,reason});}
   if (typeof content!=='string' || Buffer.byteLength(content)>16*1024*1024) return invalid('invalid_size');
   try {
     const manifest=snapshotJson(rawManifest,{maxBytes:2*1024*1024,rejectUnsafeKeys:true});
-    if (!['csv','json'].includes(manifest.format) || manifest.version!==1 || !Number.isSafeInteger(manifest.count) ||
+    if (!hasExactKeys(manifest, MANIFEST_KEYS) || !hasExactKeys(manifest.checkpoint, CHECKPOINT_KEYS) ||
+      !Array.isArray(manifest.policies) ||
+      !['csv','json'].includes(manifest.format) || manifest.version!==1 || !Number.isSafeInteger(manifest.count) ||
       manifest.count<1 || manifest.count>10000 || !tenantId || manifest.tenantId!==tenantId ||
       manifest.streamId!==expectedCheckpoint?.streamId || manifest.count!==expectedCheckpoint?.sequence ||
       manifest.checkpoint?.hash!==expectedCheckpoint?.hash || manifest.checkpoint?.sequence!==manifest.count ||

@@ -33,9 +33,31 @@ test('worker requires explicit strong signing and retention configuration before
     { retentionDays: 0 }, { retentionDays: Infinity }, { retentionDays: 1.5 }, { retentionPolicyVersion: '' },
     { maxEvents: 0 }, { maxEvents: 1001 }, { maxBytes: 4095 }, { maxBytes: 17 * 1024 * 1024 },
     { maxAttempts: 0 }, { maxAttempts: 101 }, { leaseMs: 99 }, { maxElapsedMs: 0 },
-    { baseDelayMs: 100, maxDelayMs: 99 }, { now: '2026-12-09' }, { auditTableName: 'bad;name' }
+    { baseDelayMs: 100, maxDelayMs: 99 }, { now: '2026-12-09' }, { auditTableName: 'bad;name' },
+    { statementTimeoutMs: 0 }, { lockTimeoutMs: -1 }
   ]) assert.throws(() => createPostgresOutboxWorker({ ...options(pool), ...changed }), TypeError);
   assert.equal(connects, 0);
+});
+
+test('worker applies optional statementTimeoutMs and lockTimeoutMs transaction-locally', async () => {
+  const calls = [];
+  const worker = createPostgresOutboxWorker({
+    ...options({ async connect() {
+      return { async query(sql, values) {
+        calls.push({ sql, values });
+        if (sql === 'BEGIN') return { command: 'BEGIN' };
+        if (sql === 'COMMIT') return { command: 'COMMIT' };
+        return { rows: [], rowCount: 0 };
+      }, release() {} };
+    } }),
+    statementTimeoutMs: 5000, lockTimeoutMs: 2000
+  });
+  const result = await worker.runOnce();
+  assert.equal(result.unknown, 0);
+  assert.equal(calls[0].sql, 'BEGIN');
+  assert.match(calls[1].sql, /set_config\('statement_timeout', \$1, TRUE\), set_config\('lock_timeout', \$2, TRUE\)/u);
+  assert.deepEqual(calls[1].values, ['5000ms', '2000ms']);
+  await worker.close();
 });
 
 test('unavailable storage produces bounded unknown status without leaking connection errors', async () => {

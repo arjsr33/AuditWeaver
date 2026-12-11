@@ -415,7 +415,7 @@ export function buildPostgresLifecycleSchema(options?:LifecycleSchemaOptions):st
 export function createPostgresLifecycle<Auth>(options:LifecycleSchemaOptions & {
   pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>}; tableName?:string;
   authorize:(scope:Readonly<{action:'hold'|'release'|'purge'|'read_run';tenantId:string}>,authorization:Auth)=>boolean|Promise<boolean>;
-  verify:(envelope:AuditEvent)=>boolean;timeoutMs?:number;lockTimeoutMs?:number
+  verify:(envelope:AuditEvent)=>boolean;timeoutMs?:number;lockTimeoutMs?:number;maxEventBytes?:number
 }):{
   placeHold(input:LifecycleHold,authorization:Auth):Promise<Readonly<LifecycleHold & {kind:'hold';target:string}>>;
   releaseHold(input:LifecycleHold,authorization:Auth):Promise<Readonly<LifecycleHold & {kind:'release';target:string}>>;
@@ -428,7 +428,8 @@ export interface PolicyHistorySchema {schemaName?:string;tableName?:string}
 export function buildPostgresPolicySchema(options?:PolicyHistorySchema):string;
 export function createPostgresPolicyHistory<Auth>(options:PolicyHistorySchema & {
   pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>};
-  authorize:(action:'activate'|'read',credentials:Auth)=>string|false|Promise<string|false>
+  authorize:(action:'activate'|'read',credentials:Auth)=>string|false|Promise<string|false>;
+  statementTimeoutMs?:number;lockTimeoutMs?:number
 }):{
   activate(input:{revisionId:string;expectedRevision:number;reasonCode:string;policy:AuditPolicy},credentials:Auth):Promise<PolicyRevision>;
   load(credentials:Auth):Promise<{registry:PolicyRegistry;revisions:readonly (PolicyRevision & {readonly actorRef:string;readonly reasonCode:string})[]}>;
@@ -457,7 +458,7 @@ export function buildPostgresOutboxWorkerSchema(options?:WorkerSchemaOptions):st
 export function createPostgresOutboxWorker(options:WorkerSchemaOptions & {
   pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>}; streamId:string;integrityKey:string|NodeBuffer;keyId:string;
   serviceName:string;retentionDays:number;retentionPolicyVersion:string;outboxTableName?:string;auditTableName?:string;environment?:string;
-  policyResolver?:OutboxPolicyResolver;maxEvents?:number;maxBytes?:number;maxAttempts?:number;baseDelayMs?:number;maxDelayMs?:number;leaseMs?:number;maxElapsedMs?:number;now?:()=>Date
+  policyResolver?:OutboxPolicyResolver;maxEvents?:number;maxBytes?:number;maxAttempts?:number;baseDelayMs?:number;maxDelayMs?:number;leaseMs?:number;maxElapsedMs?:number;statementTimeoutMs?:number;lockTimeoutMs?:number;now?:()=>Date
 }):{
   runOnce():Promise<{readonly succeeded:number;readonly retried:number;readonly quarantined:number;readonly unknown:number;readonly bytes:number;readonly receipts:readonly WorkerReceipt[]}>;
   reconcile(deliveryId:string):Promise<WorkerReceipt|{readonly deliveryId:string;readonly status:'not_observed'}>;close():Promise<void>

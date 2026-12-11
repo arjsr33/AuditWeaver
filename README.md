@@ -13,14 +13,14 @@ Node.js 22+ · CommonJS and ESM · TypeScript declarations · MIT
 
 ## Install
 
-For a private application trial, install the tested tarball in the consuming project. Replace the path with the location of your archive.
+From your application's directory, install AuditWeaver and check the installation.
 
 ```sh
-npm install /absolute/path/to/auditweaver-0.0.1.tgz
+npm install auditweaver@0.0.1
 npx --no-install auditweaver doctor
 ```
 
-Once version 0.0.1 is on the public npm registry, install it with `npm install auditweaver@0.0.1`. Install the driver for your chosen database separately. Generate a random key once and store it in your secret manager:
+Install the driver for your chosen database separately. Generate a random key once and store it in your secret manager.
 
 ```sh
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"

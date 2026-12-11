@@ -14,6 +14,12 @@ test('CLI generates config exclusively, prints schema offline and labels unmeasu
     assert.equal(JSON.parse(call('config','check','auditweaver.config.cjs').stdout).valid,true);
     writeFileSync(join(cwd,'wrong.cjs'),"module.exports=(transport,integrityKey)=>({transport,integrityKey,typo:true})");
     assert.equal(call('config','check','wrong.cjs').status,1);
+    writeFileSync(join(cwd,'bad-redaction.cjs'),"module.exports=(transport,integrityKey)=>({transport,integrityKey,redaction:{maxDepth:-1}})");
+    assert.equal(call('config','check','bad-redaction.cjs').status,1);
+    writeFileSync(join(cwd,'bad-retention.cjs'),"module.exports=(transport,integrityKey)=>({transport,integrityKey,retentionPolicies:{broken:{days:-5}}})");
+    assert.equal(call('config','check','bad-retention.cjs').status,1);
+    writeFileSync(join(cwd,'bad-policy-reg.cjs'),"module.exports=(transport,integrityKey)=>({transport,integrityKey,policyRegistry:{}})");
+    assert.equal(call('config','check','bad-policy-reg.cjs').status,1);
     const config = readFileSync(join(cwd, 'auditweaver.config.cjs'));
     assert.equal(call('init').status, 1);
     assert.deepEqual(readFileSync(join(cwd, 'auditweaver.config.cjs')), config);
@@ -38,6 +44,8 @@ test('CLI generates config exclusively, prints schema offline and labels unmeasu
     assert.deepEqual(JSON.parse(report.stdout), {ready:false,identityKeys:false,missingColumnCount:1});
     writeFileSync(join(cwd,'schema.cjs'), "module.exports=async()=>({ready:true,identityKeys:true})");
     assert.equal(call('schema','check','schema.cjs').status, 0);
+    writeFileSync(join(cwd,'bad-schema.cjs'), "module.exports={notAFunction:true}");
+    assert.equal(call('schema','check','bad-schema.cjs').status, 1);
     const invalid = call('schema', 'synthetic-secret');
     assert.equal(invalid.status, 1);
     assert(!invalid.stderr.includes('synthetic-secret'));

@@ -126,11 +126,11 @@ function facts(event, trustedFacts) {
   return result;
 }
 
-function evaluate(state, rawEvent, trustedFacts) {
+function evaluate(state, rawEvent, trustedFacts, maxBytes = 262144) {
   if (!state.active) {
     const error = new Error('No audit policy is active'); error.code = 'AUDIT_POLICY_NOT_ACTIVE'; throw error;
   }
-  const event = snapshotJson(rawEvent, { maxBytes: 262144, rejectUnsafeKeys: true });
+  const event = snapshotJson(rawEvent, { maxBytes, rejectUnsafeKeys: true });
   const policy = state.active.policy;
   const values = facts(event, trustedFacts);
   const matched = policy.rules.filter((rule) => Object.entries(rule.match).every(([field, candidates]) =>
@@ -208,12 +208,18 @@ function writePath(event, parts, value) {
   target[parts.at(-1)] = value;
 }
 
+function assertPolicyRegistry(registry) {
+  if (!STATES.has(registry)) throw new TypeError('Expected an AuditWeaver policy registry');
+}
+
 /** Apply only before signing and before any store, outbox, retry or dead-letter persistence. */
-function applyPolicy(registry, rawEvent, privacyKey, trustedFacts) {
+function applyPolicy(registry, rawEvent, privacyKey, trustedFacts, options = {}) {
+  assertPolicyRegistry(registry);
   const state = STATES.get(registry);
-  if (!state) throw new TypeError('Expected an AuditWeaver policy registry');
-  const event = snapshotJson(rawEvent, { maxBytes: 262144, rejectUnsafeKeys: true });
-  const decision = evaluate(state, event, trustedFacts);
+  const maxBytes = options?.maxBytes ?? 262144;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 16 * 1024 * 1024) throw new RangeError('Invalid policy maxBytes bound');
+  const event = snapshotJson(rawEvent, { maxBytes, rejectUnsafeKeys: true });
+  const decision = evaluate(state, event, trustedFacts, maxBytes);
   if (decision.capture === 'exclude') throw new PolicySuppressionError(decision);
   const key = keyBuffer(privacyKey, 'policy pseudonymization key');
   const safe = { ...event, metadata: null, data: null, policyDecision: decision };
@@ -235,4 +241,4 @@ function applyPolicy(registry, rawEvent, privacyKey, trustedFacts) {
   return deepFreeze(safe);
 }
 
-module.exports = { createPolicyRegistry, PolicySuppressionError, applyPolicy };
+module.exports = { assertPolicyRegistry, createPolicyRegistry, PolicySuppressionError, applyPolicy };

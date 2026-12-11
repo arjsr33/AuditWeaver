@@ -5,12 +5,13 @@ Auditweaver uses the connection pools that your application already owns. Instal
 | Storage | Constructor | Driver input | Intended server baseline |
 | --- | --- | --- | --- |
 | Memory | `new MemoryAuditTransport()` | None; development/testing only | Node 22+ |
+| PostgreSQL | `new PostgresAuditTransport({ client, tableName, schemaName })` | Official `pg` client or pool | PostgreSQL 17+; [PostgreSQL guide](POSTGRESQL.md) |
 | MySQL | `new MySqlAuditTransport({ execute, tableName })` | `mysql2/promise`, `[rowsOrResult, fields]` tuple | MySQL 8.0+ |
 | MariaDB | `new MariaDbAuditTransport({ execute, tableName })` | `mariadb` promise API, native rows/result | MariaDB 10.11+; local fixture 11.4 |
 | Microsoft SQL Server | `new MsSqlAuditTransport({ pool, sql, tableName, schemaName })` | Connected `mssql` pool and type namespace | SQL Server 2019+; local fixture 2022 |
 | MongoDB | `new MongoDbAuditTransport({ collection })` | Official `mongodb` collection | MongoDB 7+ |
 
-These baselines describe the schema/API target, not a certification of every driver/server combination. The release checklist records the exact combinations exercised. Use supported patched releases in production.
+These baselines describe the schema/API target, not a certification of every driver/server combination. The tested server and driver versions table below records the exact combinations exercised. Use supported patched releases in production.
 
 ## MySQL
 
@@ -160,6 +161,6 @@ Without `AUDIT_INTEGRATION=1`, the suite reports skips; that is not successful d
 | SQL Server | 16.0.4305.5 | mssql 12.7.13 |
 | MongoDB | 7.0.50 | mongodb 7.10.0 |
 
-Raw adapter queries use caller-selected predicates. Use the tenant-bound facade for request handlers. Raw expiry honors creation-time holds only. For later PostgreSQL holds use the coordinated maintenance API and restrict raw deletion privileges. [Tenant facade](TRUSTED_CONTEXT.md) · [PostgreSQL health and migration](POSTGRESQL.md) · [Lifecycle](LIFECYCLE.md) ·
+Raw adapter queries use caller-selected predicates. Use the tenant-bound facade for request handlers. Raw expiry honors creation-time holds only. For later PostgreSQL holds use the coordinated maintenance API and restrict raw deletion privileges. [Tenant facade](TRUSTED_CONTEXT.md) · [PostgreSQL health and migration](POSTGRESQL.md) · [Lifecycle](LIFECYCLE.md)
 
 Each database transport exposes `health()`. MySQL/MariaDB and SQL Server run a zero-row read of the expected columns and inspect unique index columns. MongoDB inspects its identity and unique stream index through the driver. PostgreSQL also reports table-level grants. A successful result applies to the inspected schema and connection. Disk durability, failover, read isolation, full type/constraint migrations and deployment ACLs need their own checks. Inject a bounded least-privilege client and use its driver timeouts. Pass an explicit trusted probe to the CLI when exposing a readiness check.

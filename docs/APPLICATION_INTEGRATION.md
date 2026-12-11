@@ -4,10 +4,10 @@ A developer usually needs to answer two different questions after a request. “
 
 ## Install in the application
 
-From the application's directory, install the verified tarball and copy the example into your project. Replace the path with your downloaded archive.
+From the application's directory, install AuditWeaver and the example's dependencies, then copy the example into your project.
 
 ```sh
-npm install /absolute/path/to/auditweaver-0.0.1.tgz express@5.3.0 pg@8.23.1
+npm install auditweaver@0.0.1 express@5.3.0 pg@8.23.1
 cp node_modules/auditweaver/examples/express-postgres.js ./audit-documents.cjs
 npx --no-install auditweaver doctor
 ```
@@ -77,4 +77,4 @@ The shared worker produces a mixed-tenant stream. Tenant-scoped operational hist
 | Observe supported ORM or native MongoDB calls | Wrap the declared client paths and await the recorder. | Statement observations with explicit bypasses. A later rollback can still occur. |
 | Use an existing MySQL, MariaDB, SQL Server or MongoDB audit store | Inject the application's driver into its matching transport. | A durable destination within that adapter's documented behavior. Application capture and cross-database delivery need their own design. |
 
-For a repeatable acceptance check, the [consumer integration test](../test/integration/application-consumer.test.js) installs the tarball in an empty project, exercises the real HTTP endpoints against a disposable database and checks the stored events after shutdown.
+For a repeatable acceptance check, `test/integration/application-consumer.test.js` in the source repository installs the tarball in an empty project, exercises the real HTTP endpoints against a disposable database and checks the stored events after shutdown.

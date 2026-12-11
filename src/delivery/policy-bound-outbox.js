@@ -118,8 +118,19 @@ function createPolicyBoundPostgresOutbox(options = {}) {
   if (Object.hasOwn(outboxOptions, 'policyAdmission')) throw new TypeError('Caller-provided outbox policy admission is not supported');
   const expected = revision(policyRevision);
   const load = historySource({ policyHistory, policyCredentials });
+  // Pinned revisions are immutable once verified against authorized history.
+  let cached = null;
+  let pending = null;
+  async function resolvedSelection() {
+    if (cached) return cached;
+    pending ??= load().then((selections) => {
+      cached = select(selections, expected);
+      return cached;
+    }).finally(() => { pending = null; });
+    return pending;
+  }
   const admission = Object.freeze({ async begin(transaction) {
-    const selection = select(await load(), expected);
+    const selection = await resolvedSelection();
     return Object.freeze({ primaryBinding: bindingFor(selection, transaction, transaction.intent), bind: (intent) => bindingFor(selection, transaction, intent) });
   } });
   ADMISSIONS.add(admission);

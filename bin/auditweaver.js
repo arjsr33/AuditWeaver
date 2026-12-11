@@ -12,7 +12,7 @@ const schemas = new Map([
 ]);
 const usage = 'auditweaver init | doctor | coverage | verify <content> <manifest.json> <trust.cjs> | config check <trusted-config.cjs> | policy check <policy.json> | health <trusted-probe.cjs> | schema check <trusted-health-probe.cjs> | schema <postgres|mysql|mariadb|mssql|outbox|worker|lifecycle|policy>';
 function readBounded(file,maxBytes) {
-  const fd=fs.openSync(file,'r');
+  const fd=fs.openSync(file,fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
   try {
     const stat=fs.fstatSync(fd);
     if (!stat.isFile() || stat.size>maxBytes) throw new Error('Invalid file');
@@ -31,6 +31,7 @@ async function run(args) {
   const [command, engine] = args;
   if (command === 'schema' && engine === 'check' && args.length === 3 && path.extname(args[2]) === '.cjs') {
     const probe = require(path.resolve(args[2]));
+    if (typeof probe !== 'function') throw new Error('Invalid probe');
     const health = await probe();
     if (!health || typeof health.ready !== 'boolean') throw new Error('Invalid schema probe result');
     // Only known diagnostic flags may reach stdout, even for a misconfigured host probe.

@@ -2,13 +2,13 @@
 const crypto = require('node:crypto');
 const {compileRetention,selectRetention} = require('./policy/retention');
 const { reportSuppression, ensureOutsideSuppressionSink } = require('./suppression');
-const { applyPolicy, PolicySuppressionError } = require('./policy');
+const { applyPolicy, assertPolicyRegistry, PolicySuppressionError } = require('./policy');
 const { normalizeOperation } = require('./operation');
 const {
   normalizeClassification, normalizeConsumerRequest, resolvePreset, resolveRetention,
-  STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics
+  STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics, validateRetentionPolicies
 } = require('./compliance');
-const { protectRequestContext, redactObject } = require('./redaction');
+const { normalizeOptions, protectRequestContext, redactObject } = require('./redaction');
 const { assertRecord, text, snapshotJson, deepFreeze, keyBuffer } = require('./validation');
 const { guardSelectedChanges } = require('./changes');
 const { calculateHash, createCheckpoint } = require('./integrity');
@@ -40,6 +40,7 @@ class AuditLogger {
     assertRecord(options, 'options');
     if (!options.transport || typeof options.transport.append !== 'function') throw new TypeError('AuditLogger requires a transport with append(event)');
     this.#policyRegistry = options.policyRegistry;
+    if (this.#policyRegistry !== undefined) assertPolicyRegistry(this.#policyRegistry);
     this.#suppressionSink = options.suppressionSink;
     if (this.#suppressionSink!==undefined && (!this.#policyRegistry || typeof this.#suppressionSink!=='function')) {
       throw new TypeError('Suppression evidence requires a callback and a policy registry');
@@ -59,7 +60,10 @@ class AuditLogger {
     this.streamId = crypto.randomUUID();
     this.jurisdictions = validateJurisdictions(options.jurisdictions ?? []);
     this.redaction = deepFreeze(snapshotJson(options.redaction ?? {}));
-    this.retentionPolicies = deepFreeze(snapshotJson({ ...STARTER_RETENTION_POLICIES, ...(options.retentionPolicies ?? {}) }));
+    normalizeOptions(this.redaction);
+    const customRetention = options.retentionPolicies ?? {};
+    validateRetentionPolicies(customRetention);
+    this.retentionPolicies = deepFreeze(snapshotJson({ ...STARTER_RETENTION_POLICIES, ...customRetention }));
     this.retentionSchedule = compileRetention(options.retentionSchedule,this.retentionPolicies);
     this.now = options.now ?? (() => new Date());
     if (typeof this.now !== 'function') throw new TypeError('now must be a function');
@@ -69,6 +73,7 @@ class AuditLogger {
     for (const name of ['maxEventBytes', 'maxPending']) {
       if (!Number.isSafeInteger(this[name]) || this[name] < 1) throw new TypeError(`${name} must be a positive safe integer`);
     }
+    if (this.maxEventBytes > 16 * 1024 * 1024) throw new RangeError('maxEventBytes must not exceed 16777216');
     Object.freeze(this);
   }
 
@@ -185,7 +190,7 @@ class AuditLogger {
     const prepared = this.#policyRegistry === undefined ? event :
       applyPolicy(this.#policyRegistry, event, purposeKey('policy'), {
         actorType: input.actor?.type, actorRole: input.actor?.role, resourceType: input.resource?.type
-      });
+      }, { maxBytes: this.maxEventBytes });
     return snapshotJson(prepared, { maxBytes: this.maxEventBytes });
   }
 

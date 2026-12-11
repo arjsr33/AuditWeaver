@@ -82,6 +82,11 @@ test('capture binds one immutable historical revision before work and exact repl
   assert.equal((await restarted.transaction(input, () => assert.fail('Committed business work repeated'))).status, 'already_committed');
   assert.equal((await restarted.reconcile(input)).status, 'committed');
   assert.equal(fixture.state.business, 1);
+  // A pinned outbox caches its verified immutable selection across transactions and reconciliations.
+  const readsAfterWarmup = configuration.reads;
+  await restarted.transaction(request(), () => {});
+  await restarted.reconcile(input);
+  assert.equal(configuration.reads, readsAfterWarmup);
 });
 
 test('exclusion blocks primary work before the pool and additional exclusion rolls back its transaction', async () => {

@@ -8,4 +8,6 @@ HMAC key holders can forge records. Verification relies on independently protect
 
 ## Reporting a security issue
 
-While this repository is private, contact the maintainer who granted your access through your existing private channel. For a public repository with private vulnerability reporting enabled, use **Security → Report a vulnerability**. Include the affected version and a minimal synthetic reproduction. Keep credentials, personal information and real audit events out of reports and public issues.
+For the public release, send a private report to the AuditWeaver maintainers through [GitHub Security Advisories](https://github.com/arjsr33/AuditWeaver/security/advisories/new). While the repository is private, invited collaborators can use their existing private channel with the maintainer who invited them.
+
+Include the affected AuditWeaver version, the impact and a minimal example using synthetic data. Keep credentials, personal information and real audit events out of reports. Use the private channel for vulnerability details.

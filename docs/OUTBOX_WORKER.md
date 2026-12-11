@@ -1,4 +1,4 @@
-# Experimental PostgreSQL outbox delivery worker
+# PostgreSQL outbox delivery worker
 
 `createPostgresOutboxWorker` delivers the [restrictive prepared intents](OUTBOX.md) to an audit table **in the same authoritative PostgreSQL database**. Its delivery transaction commits the signed audit event, succeeded receipt and stream-head advancement together. A database row lock serializes one stream across worker instances; this is actual transactional ownership, not a separate read-last/insert pattern.
 
@@ -19,7 +19,8 @@ const worker = createPostgresOutboxWorker({
   retentionDays: 180, retentionPolicyVersion: 'retention-v3',
   maxEvents: 100, maxBytes: 262144, maxAttempts: 5,
   baseDelayMs: 100, maxDelayMs: 30000,
-  leaseMs: 30000, maxElapsedMs: 86400000
+  leaseMs: 30000, maxElapsedMs: 86400000,
+  statementTimeoutMs: 10000, lockTimeoutMs: 5000
 });
 const result = await worker.runOnce();
 await worker.close();
@@ -31,7 +32,7 @@ await worker.close();
 
 `reconcile(deliveryId)` obtains source/progress row locks using a fresh transaction and verifies succeeded progress against the exact signed event and minimized prepared content. It returns the receipt or `not_observed`; it never fabricates a delivered event when source/progress is missing. This is an infrastructure recovery API. Restrict worker and raw pool access to separately authorized code; it is not the tenant-facing query/export interface.
 
-Only one run is admitted per worker instance. Another concurrent call rejects with backpressure rather than queuing in memory. `close()` refuses new runs and drains the active one; it does not close the host pool. Database/process work may remain uncertain when a connection or driver fails, and must be reconciled. Configure statement, lock, connection and idle-transaction timeouts; no JavaScript timeout can make a committed database transaction uncommit.
+Only one run is admitted per worker instance. Another concurrent call rejects with backpressure rather than queuing in memory. `close()` refuses new runs and drains the active one; it does not close the host pool. Database/process work may remain uncertain when a connection or driver fails, and must be reconciled. Optional `statementTimeoutMs` and `lockTimeoutMs` (1 ms–one day) apply transaction-local PostgreSQL deadlines via bound `set_config` calls after `BEGIN`. Configure host pool, connection and idle-transaction timeouts as well; no JavaScript timeout can make a committed database transaction uncommit.
 
 ## Claims, retry and crash boundaries
 
