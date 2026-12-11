@@ -1,6 +1,6 @@
 # AuditWeaver developer guide
 
-AuditWeaver 0.0.1 records signed audit events in a Node.js backend. Start with one action your users care about, such as granting access to a document. Decide who can perform it, which fact you need to preserve and where the evidence should live. The application supplies identity, database connections and signing keys.
+AuditWeaver 0.0.2 records signed audit events in a Node.js backend. Start with one action your users care about, such as granting access to a document. Decide who can perform it, which fact you need to preserve and where the evidence should live. The application supplies identity, database connections and signing keys.
 
 | I want to… | Start here |
 | --- | --- |
@@ -17,11 +17,11 @@ AuditWeaver 0.0.1 records signed audit events in a Node.js backend. Start with o
 Use Node.js 22 or newer. In your backend's package directory, run:
 
 ```sh
-npm install auditweaver@0.0.1
+npm install auditweaver@0.0.2
 npx --no-install auditweaver doctor
 ```
 
-The doctor output should include `"package": "auditweaver"`, `"version": "0.0.1"` and `"nodeBaselineMet": true`. The initial `"storageConnection": "unchecked"` is expected. The database guide includes a separate connection check. The core installs without a mandatory database driver, web framework or ORM. Install the packages for the integrations you select.
+The doctor output should include `"package": "auditweaver"`, `"version": "0.0.2"` and `"nodeBaselineMet": true`. The initial `"storageConnection": "unchecked"` is expected. The database guide includes a separate connection check. The core installs without a mandatory database driver, web framework or ORM. Install the packages for the integrations you select.
 
 ## Write and verify your first event
 

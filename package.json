@@ -1,6 +1,6 @@
 {
   "name": "auditweaver",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Privacy-aware, verifiable audit events for Node.js with PostgreSQL, MySQL, MariaDB, MSSQL and MongoDB transports.",
   "license": "MIT",
   "author": "Arjun K",

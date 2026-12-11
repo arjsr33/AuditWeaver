@@ -54,7 +54,7 @@ The framework examples use the shared logger to install their hooks. Keep the ra
 ## Express
 
 ```sh
-npm install auditweaver@0.0.1 express@5.3.0
+npm install auditweaver@0.0.2 express@5.3.0
 ```
 
 Add the following to the module that configures your Express app. Mount your authentication middleware first. It must set the verified `req.auth` and server-approved `req.auditRequestId` used above. The example's `findPermittedDocument` is your service method; it must check access and return a permitted document or a null result.
@@ -94,7 +94,7 @@ After the HTTP server stops accepting requests and active responses finish, call
 ## Fastify
 
 ```sh
-npm install auditweaver@0.0.1 fastify@5.12.8
+npm install auditweaver@0.0.2 fastify@5.12.8
 ```
 
 Register the hook on the Fastify instance or plugin that owns the routes, before registering those routes. Your auth hook must populate the trusted identity read by `recordHttp`. For an entirely public route or an early auth rejection, choose an explicitly authorized capture strategy for that path.
@@ -115,7 +115,7 @@ Send a request to an instrumented route, await `hook.flush()` after the response
 The qualified integration uses NestJS 12.6.3 on its Express platform with RxJS 7.8.2. For an existing Nest application with those dependencies, add AuditWeaver alone. To reproduce the package versions in a compatible Nest project:
 
 ```sh
-npm install auditweaver@0.0.1 @nestjs/common@12.6.3 @nestjs/core@12.6.3 @nestjs/platform-express@12.6.3 rxjs@7.8.2 reflect-metadata@0.2.2
+npm install auditweaver@0.0.2 @nestjs/common@12.6.3 @nestjs/core@12.6.3 @nestjs/platform-express@12.6.3 rxjs@7.8.2 reflect-metadata@0.2.2
 ```
 
 Register the interceptor in bootstrap after creating the app, before listening. In this example the host attaches verified identity to the HTTP request through its authentication layer. Pass the Nest application returned by `NestFactory.create(AppModule)` to the function.
@@ -160,10 +160,10 @@ Supply a fresh verified identity for a background task; a queue payload alone gr
 
 ### Prisma Client
 
-The extension in 0.0.1 accepts exactly Prisma Client 6.19.3; the qualified provider is PostgreSQL. Use the application's existing schema, connection and generated client. For a project with a standard `prisma-client-js` generator:
+The extension in 0.0.2 accepts exactly Prisma Client 6.19.3; the qualified provider is PostgreSQL. Use the application's existing schema, connection and generated client. For a project with a standard `prisma-client-js` generator:
 
 ```sh
-npm install auditweaver@0.0.1 @prisma/client@6.19.3
+npm install auditweaver@0.0.2 @prisma/client@6.19.3
 npm install --save-dev prisma@6.19.3
 npx --no-install prisma generate
 ```
@@ -189,7 +189,7 @@ The extension observes top-level `create`, `update` and `delete`. Opting into se
 
 ### Native MongoDB
 
-Install `mongodb@7.10.0` and `auditweaver@0.0.1`. The business collection may be in a different database from your audit store. Wrap the collection at repository construction and use the returned methods inside an active authorized scope. The code below expects a connected native `MongoClient`.
+Install `mongodb@7.10.0` and `auditweaver@0.0.2`. The business collection may be in a different database from your audit store. Wrap the collection at repository construction and use the returned methods inside an active authorized scope. The code below expects a connected native `MongoClient`.
 
 ```js
 import { observeMongoCollection } from 'auditweaver';

@@ -1,4 +1,4 @@
-# API and operations reference for 0.0.1
+# API and operations reference for 0.0.2
 
 Use the package root for CommonJS, ESM and TypeScript imports. This reference follows the lifetime of an event from capture to retrieval and export. [First event](GUIDE.md) · [Database setup](DATABASE_SETUP.md) · [Framework and source integrations](CAPTURE_GUIDE.md) · [Full TypeScript declarations](../types/index.d.ts)
 

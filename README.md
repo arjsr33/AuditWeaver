@@ -13,7 +13,7 @@ Node.js 22+ · CommonJS and ESM · TypeScript declarations · MIT
 
 ## Documentation
 
-Start with the [0.0.1 developer guide](https://github.com/arjsr33/AuditWeaver/blob/main/docs/GUIDE.md) to install the package, record your first signed event and verify it. For a specific integration, use the guides below.
+Start with the [0.0.2 developer guide](https://github.com/arjsr33/AuditWeaver/blob/main/docs/GUIDE.md) to install the package, record your first signed event and verify it. For a specific integration, use the guides below.
 
 | Task | Guide |
 | --- | --- |
@@ -27,7 +27,7 @@ Start with the [0.0.1 developer guide](https://github.com/arjsr33/AuditWeaver/bl
 From your application's directory, install AuditWeaver and check the installation.
 
 ```sh
-npm install auditweaver@0.0.1
+npm install auditweaver@0.0.2
 npx --no-install auditweaver doctor
 ```
 
