@@ -11,6 +11,17 @@ Node.js 22+ · CommonJS and ESM · TypeScript declarations · MIT
 - PostgreSQL transaction capture, a same-database delivery worker, coordinated holds and bounded verified exports. [Delivery](docs/OUTBOX_WORKER.md) · [Lifecycle](docs/LIFECYCLE.md) · [Exports](docs/CLI_AND_EXPORT.md)
 - Node.js 22+, JavaScript/CommonJS/ESM, TypeScript declarations, zero mandatory runtime dependencies and no installation scripts.
 
+## Documentation
+
+Start with the [0.0.1 developer guide](https://github.com/arjsr33/AuditWeaver/blob/main/docs/GUIDE.md) to install the package, record your first signed event and verify it. For a specific integration, use the guides below.
+
+| Task | Guide |
+| --- | --- |
+| Select a store, migrate it, verify a write and close connections | [PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB and memory](docs/DATABASE_SETUP.md) |
+| Instrument a service, HTTP framework, Prisma client or native MongoDB collection | [Capture recipes and coverage limits](docs/CAPTURE_GUIDE.md) |
+| Apply a policy, query a tenant, export evidence or diagnose failures | [API and operations reference](docs/API_GUIDE.md) |
+| Follow a real business change through durable capture and an authorized history endpoint | [Express and PostgreSQL walkthrough](docs/APPLICATION_INTEGRATION.md) |
+
 ## Install
 
 From your application's directory, install AuditWeaver and check the installation.

@@ -1,5 +1,7 @@
 # Adding audit logging to an application
 
+For install commands, framework registration, client wiring and test expectations, use the [application capture recipes](CAPTURE_GUIDE.md).
+
 | Tested integration | What the application can record | Where coverage ends |
 | --- | --- | --- |
 | Express 5.3.0 | One response finish or premature close, route template, HTTP result and authenticated identity. | Install before the routes in scope. An earlier middleware can terminate a request before capture. |

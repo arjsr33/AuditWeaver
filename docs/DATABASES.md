@@ -1,5 +1,7 @@
 # Database adapters
 
+For installation commands, database connection modules and an end-to-end health/write/read check, use the [database setup recipes](DATABASE_SETUP.md).
+
 Auditweaver uses the connection pools that your application already owns. Install only the driver you need. The package has no database-driver runtime dependency. Schema creation and MongoDB index initialization are explicit deployment steps; constructors do not connect, create databases, or alter schemas. Pool shutdown remains your application's responsibility.
 
 | Storage | Constructor | Driver input | Intended server baseline |
