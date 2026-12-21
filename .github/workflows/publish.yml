@@ -1,0 +1,96 @@
+name: Publish AuditWeaver to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing published stable release tag, for example v0.0.3
+        required: true
+        type: string
+      publish:
+        description: Publish to npm after verification (leave unchecked for a dry run)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: auditweaver-npm
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'arjsr33/AuditWeaver' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      artifact: ${{ steps.check.outputs.artifact }}
+      digest: ${{ steps.check.outputs.digest }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify release, main CI run, archive and registry state
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          RELEASE_SHA: ${{ github.event_name == 'release' && github.sha || '' }}
+        run: node scripts/verify-release.js
+      - name: Rehearse publication without publishing credentials
+        working-directory: ${{ runner.temp }}
+        run: npm publish ./auditweaver.tgz --dry-run --ignore-scripts --access public --tag latest --registry=https://registry.npmjs.org/
+
+  publish:
+    needs: verify
+    if: needs.verify.outputs.publish == 'true' && (github.event_name == 'release' || inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      DIGEST: ${{ needs.verify.outputs.digest }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Retrieve the verified bytes without checking out or running project code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.verify.outputs.artifact }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > archive.zip
+          unzip -p archive.zip "auditweaver-$VERSION.tgz" > auditweaver.tgz
+          echo "$DIGEST  auditweaver.tgz" | sha256sum --check
+      - name: Publish with npm trusted publishing
+        run: npm publish ./auditweaver.tgz --ignore-scripts --access public --tag latest --provenance --registry=https://registry.npmjs.org/
+      - name: Verify registry integrity and latest tag
+        run: |
+          expected="sha512-$(openssl dgst -sha512 -binary auditweaver.tgz | openssl base64 -A)"
+          for attempt in {1..24}; do
+            if curl --fail --silent --show-error --max-time 10 https://registry.npmjs.org/auditweaver |
+              jq -e --arg v "$VERSION" --arg sri "$expected" '.versions[$v].dist.integrity == $sri and ."dist-tags".latest == $v'; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Check npm registry status and integrity before retrying."
+          exit 1
