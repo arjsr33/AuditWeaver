@@ -4,6 +4,9 @@
 const { execFileSync, spawn } = require('node:child_process');
 const { createRequire } = require('node:module');
 const { randomBytes } = require('node:crypto');
+const { setDefaultResultOrder } = require('node:dns');
+const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '../../..');
@@ -22,12 +25,42 @@ const ports = {};
 const versions = {};
 const docker = (args, env = process.env) => execFileSync('docker', args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
+// Fresh MySQL accounts need a verified channel, including the first readiness
+// query. Generate disposable keys on container tmpfs. Only the public CA leaves it.
+const mysqlEntrypoint = `
+  umask 077
+  cd /run/aw-tls
+  openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=AuditWeaver fixture CA" \
+    -addext "basicConstraints=critical,CA:TRUE" -keyout ca.key -out ca.pem
+  openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost -keyout server.key -out server.csr
+  printf '%s\\n' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' 'basicConstraints=CA:FALSE' > server.ext
+  openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile server.ext -out server.pem
+  rm ca.key
+  chown mysql:mysql ca.pem server.key server.pem
+  cd /
+  umask 022
+  exec docker-entrypoint.sh mysqld --require-secure-transport=ON --ssl-ca=/run/aw-tls/ca.pem \
+    --ssl-cert=/run/aw-tls/server.pem --ssl-key=/run/aw-tls/server.key
+`;
+const fixtureDir = mkdtempSync(path.join(tmpdir(), 'auditweaver-permissions-'));
+const mysqlCaFile = path.join(fixtureDir, 'ca.pem');
+
 async function probe(kind) {
   const config = { host: '127.0.0.1', port: ports[kind], user: kind === 'postgres' ? 'postgres' : 'root', password,
     database: 'auditweaver_test' };
   if (kind === 'mysql' || kind === 'mariadb') {
+    if (kind === 'mysql') {
+      const mysqlCa = docker(['exec', `auditweaver-permissions-mysql-${suffix}`, 'cat', '/run/aw-tls/ca.pem']);
+      config.host = 'localhost';
+      config.ssl = { ca: mysqlCa, rejectUnauthorized: true, verifyIdentity: true };
+    }
     const client = await requireRoot(kind === 'mysql' ? 'mysql2/promise' : 'mariadb').createConnection({ ...config, connectTimeout: 2000 });
     try {
+      if (kind === 'mysql') {
+        const [rows] = await client.query("SHOW SESSION STATUS LIKE 'Ssl_cipher'");
+        if (!rows[0]?.Value) throw new Error('Expected a TLS session');
+        writeFileSync(mysqlCaFile, config.ssl.ca + '\n');
+      }
       const result = await client.query('SELECT VERSION() AS version');
       return kind === 'mysql' ? result[0][0].version : result[0].version;
     } finally { await client.end(); }
@@ -61,6 +94,7 @@ async function execute(file, env) {
 }
 
 (async () => {
+  setDefaultResultOrder('ipv4first');
   try {
     for (const [kind, image, port, dataPath, environment] of definitions) {
       const name = `auditweaver-permissions-${kind}-${suffix}`;
@@ -68,7 +102,9 @@ async function execute(file, env) {
         '-p', `127.0.0.1::${port}`, '--tmpfs', `${dataPath}:rw,size=768m${kind === 'mssql' ? ',uid=10001,gid=0,mode=0770' : ''}`];
       if (kind === 'mongodb') args.push('--tmpfs', '/data/configdb:rw,size=64m');
       for (const key of Object.keys(environment)) args.push('--env', key);
-      args.push(image);
+      if (kind === 'mysql') {
+        args.push('--tmpfs', '/run/aw-tls:rw,size=1m,mode=0755', '--entrypoint', 'sh', image, '-ec', mysqlEntrypoint);
+      } else args.push(image);
       docker(args, { ...process.env, ...environment });
       created.push(name);
       ports[kind] = Number(docker(['port', name, `${port}/tcp`]).split(':').at(-1));
@@ -80,10 +116,12 @@ async function execute(file, env) {
         try { versions[kind] = await probe(kind); console.log(`Ready ${kind}: ${versions[kind]}`); return; }
         catch { await new Promise((resolve) => setTimeout(resolve, 1000)); }
       }
+      console.error(`Disposable ${kind} permissions service readiness timed out`);
       throw new Error('Disposable permissions service readiness timed out');
     }));
     const env = { ...process.env, AUDIT_INTEGRATION: '1', AUDIT_PERMISSIONS: '1',
       AUDIT_INTEGRATION_DATABASES: 'mysql,mariadb,mssql,mongodb,postgres', AUDIT_TEST_DB_PASSWORD: password,
+      AUDIT_MYSQL_HOST: 'localhost', AUDIT_MYSQL_CA_FILE: mysqlCaFile,
       AUDIT_MYSQL_PORT: String(ports.mysql), AUDIT_MARIADB_PORT: String(ports.mariadb), AUDIT_MSSQL_PORT: String(ports.mssql),
       AUDIT_MONGODB_PERMISSIONS_PORT: String(ports.mongodb), AUDIT_POSTGRES_PORT: String(ports.postgres) };
     console.log(`Permissions versions: ${JSON.stringify(versions)}; Node ${process.version}`);
@@ -92,6 +130,7 @@ async function execute(file, env) {
     await execute('test/integration/outbox.test.js', env);
     await execute('test/integration/outbox-policy.test.js', env);
   } finally {
+    rmSync(fixtureDir, { recursive: true, force: true });
     for (const name of created.reverse()) {
       docker(['rm', '--force', '--volumes', name]);
       console.log(`Removed ${name}`);
