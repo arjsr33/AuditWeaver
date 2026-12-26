@@ -19,6 +19,8 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
+      - name: Check published consumers against the packed candidate
+        run: npm run test:compat
       - run: npm audit --audit-level=high
       - run: npm pack --dry-run
   databases:
@@ -115,9 +117,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
+      - name: Require locked fixtures for every stable npm release
+        run: node test/compatibility/inventory.js
       - name: Pack and verify the exact archive after all qualification jobs succeed
         run: node scripts/prepare-release.js
-      - name: Exercise the installed archive against disposable PostgreSQL
+      - name: Test the exact archive, previous releases and PostgreSQL restores
         env:
           AUDIT_INTEGRATION: '1'
           AUDIT_INTEGRATION_DATABASES: postgres
@@ -127,7 +131,10 @@ jobs:
           trap 'docker compose down -v' EXIT
           docker compose up -d --wait --wait-timeout 180 postgres
           archive=$(node -p "require('./artifacts/release/evidence.json').filename")
-          AUDIT_TEST_PACKAGE_ARCHIVE="$PWD/artifacts/release/$archive" node --test test/integration/application-consumer.test.js
+          export AUDIT_TEST_PACKAGE_ARCHIVE="$PWD/artifacts/release/$archive"
+          export AUDIT_TEST_CONTAINER="$(docker compose ps -q postgres)"
+          node --test test/integration/application-consumer.test.js
+          npm run test:compat -- --postgres "$AUDIT_TEST_PACKAGE_ARCHIVE"
       - name: Retain the qualified archive and its checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1,8 +1,26 @@
 # Changelog
 
-## 0.1.0
+See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#versions-and-upgrades). Dates are UTC.
+
+## Unreleased
+
+### Added
+
+- Compatibility checks for prior npm releases, including signed evidence, TypeScript consumers and PostgreSQL migration and restore.
+- A public versioning policy and a release history in the README.
+
+### Fixed
+
+- Updated installation examples that still selected 0.0.3.
+
+## 0.1.0 - 2026-12-26
+
+### Breaking changes
 
 - **Migration required.** Outbox capture and delivery require [schema 2](docs/TRANSACTIONAL_OPERATIONS.md), including the ephemeral active work queue table (`audit_outbox_queue`), checked atomic capture enqueueing, immutability trigger on `audit_outbox`, partial indexes (`outbox_progress_ready`, `outbox_progress_event_id`, `outbox_progress_succeeded_delivered`), and `toast_tuple_target = 128` on `outbox_progress`. Lifecycle tables require `scope_kind` with no column default (`buildPostgresLifecycleMigration({ fromVersion: 1, lockTimeoutMs })` enforces `READ COMMITTED` isolation, fences concurrent writers with `ACCESS EXCLUSIVE` before taking its collision inventory snapshot, blocks if already v2 or if legacy sentinel collisions exist, drops the `scope_kind` default after backfill so resumed `0.0.3` clients fail closed, and preserves untouched historical `evidence_json` bytes while normalizing recognized unambiguous v1 tenant records in memory so migrated tenant-wide and event-scoped holds replay and release cleanly). Post-restore lifecycle guidance forbids snapshot-rewind rollback based on non-tenant row counts and requires keeping `lifecycle.purge()` disabled until continuity is reconciled against independent evidence. Unknown configuration now fails at construction. Historical v1/v2 source formats and signed envelopes are retained.
+
+### Changed
+
 - Decoupled worker candidate selection from retained outbox history via `audit_outbox_queue` so `claim()` scales with active backlog rather than total historical rows, added `worker.backlog()` for fast active-queue monitoring, and added bounded authorized `worker.repairQueue(credentials, { limit, dryRun })` (`{ missing, repaired, stale, pruned, mayHaveMore, dryRun }`) using bounded lock-free candidate discovery, canonical `audit_outbox` → `outbox_progress` `FOR UPDATE SKIP LOCKED` revalidation, least-privilege queue-entry contention checks (`q.xmax` + `pg_catalog.pg_locks` in both `dryRun` and write modes plus a bounded savepoint `lock_timeout` fallback on `DELETE` sharing one combined 16-timeout budget across bulk and individual attempts across both phases without requiring `UPDATE` on `audit_outbox_queue`), distinct stale-identity accounting across Phase 1 and Phase 2, and non-locking confirmation of skipped eligible rows while preserving leases, retry counts, and `prepared_json`.
 - Improved PostgreSQL worker throughput with configurable bounded grouping (`groupSize`, default 32, max 64), scratch-preparer reuse, genesis-only stream-head initialization, single-query locked stream-head and duplicate verification (with `READ COMMITTED` EvalPlanQual fallback), and single writable-CTE completion (`outbox_streams` + `outbox_progress` + `audit_outbox_queue`, cutting 5 SQL round trips per delivery group) while preserving individual signatures, leases, identities and receipts, and added a versioned 100,000-row query-plan recorder (`scripts/benchmark-plans-100k.js`).
 - Guarded checked-out `pg.Client` connections with temporary `'error'` listeners across all PostgreSQL pool consumers (`postgres-outbox`, `postgres-worker`, `readiness`, `lifecycle`, `policy`, `snapshot`) so real mid-transaction TCP drops surface sanitized `AUDIT_*_COMMIT_UNKNOWN` / `AUDIT_*_UNKNOWN` reconciliation errors instead of crashing Node.js with an uncaught client error event, and added `capturePostgresContinuityReference` / `comparePostgresContinuityReferences` helpers in `examples/postgres-assertions.cjs` for multi-table post-restore verification.
@@ -16,14 +34,14 @@
 - Added opt-in revisioned event definitions, historical policy facts, consent and consumer evidence, per-event retention, deferred owner transactions, provisional external capture, independent synchronous signing, role-aware health, aggregate metrics, authorized recovery and hardened Neon/PgBouncer worker deployment guidance.
 - Updated development dependency `mysql2` from `3.24.6` to `3.27.0`, updated MySQL setup docs and integration/permission harnesses to enforce verified TLS with explicit hostname identity verification (`ssl.ca`, `rejectUnauthorized: true`, `verifyIdentity: true` against a matching DNS hostname) for cold `caching_sha2_password` authentication, and re-qualified live PostgreSQL, MySQL, MariaDB, and MongoDB integration suites.
 
-## 0.0.3
+## 0.0.3 - 2026-12-21
 
 Updated the development lockfile to `tedious` 20.6.0 and `semver` 7.8.6 to address [GHSA-2mw9-3rwf-qwcg](https://github.com/advisories/GHSA-2mw9-3rwf-qwcg) and [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). The runtime and public API are unchanged. Applications that install their own database drivers or frameworks should check their own lockfiles.
 
-## 0.0.2
+## 0.0.2 - 2026-12-11
 
 The npm README now links directly to the [developer guide](https://github.com/arjsr33/AuditWeaver/blob/main/docs/GUIDE.md). The package includes installation, database and framework recipes, and the API and operations reference.
 
-## 0.0.1
+## 0.0.1 - 2026-12-11
 
 First release of the server-side audit logging library. Includes tenant-bound event capture, configurable privacy policies, signed events, five database transports, PostgreSQL transactional delivery, HTTP framework hooks and verified exports. The [integration matrix](docs/INTEGRATIONS.md) lists the supported source operations and their limits.

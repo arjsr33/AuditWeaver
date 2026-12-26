@@ -7,13 +7,18 @@ const {randomUUID:id,randomBytes}=require('node:crypto');
 const {execFileSync}=require('node:child_process');
 const {resolve}=require('node:path');
 const assert=require('node:assert/strict');
-const api=require('auditweaver');
+// The optional second path is the installed CI archive. Keep the original
+// one-path command available for local source-tree drills.
+const api=process.argv[3]?require(resolve(process.argv[3])):require('auditweaver');
 
 async function main(){
   const container=process.env.AUDIT_TEST_CONTAINER;
   if (process.env.AUDIT_INTEGRATION!=='1'||!process.env.AUDIT_TEST_DB_PASSWORD||
     !/^[0-9a-f]{12,64}$/u.test(container||'')||!process.argv[2]) throw new Error();
   const old=require(resolve(process.argv[2]));
+  const from=require(resolve(process.argv[2],'package.json')).version;
+  const migrate=from.startsWith('0.0.');
+  console.log('PostgreSQL upgrade and restore from auditweaver@'+from);
   const original='auditweaver_test',schemaName='restore_'+randomBytes(8).toString('hex');
   const config={host:'127.0.0.1',port:Number(process.env.AUDIT_POSTGRES_PORT||15432),user:'postgres',
     password:process.env.AUDIT_TEST_DB_PASSWORD,database:original,statement_timeout:10000,connectionTimeoutMillis:5000};
@@ -31,15 +36,44 @@ async function main(){
     await pool.query(old.buildPostgresSchema('audit_events',schemaName));
     await pool.query(old.buildPostgresOutboxSchema('audit_outbox',schemaName));
     await pool.query(old.buildPostgresOutboxWorkerSchema({schemaName}));
-    const outbox=old.createPostgresOutbox({pool,schemaName});
+    await pool.query(old.buildPostgresLifecycleSchema({schemaName}));
+    const definition={eventType:'record.viewed',version:'v1',action:'view',kind:'read',results:['success'],
+      classification:'data_access',severity:'medium',purposeCode:'accountability',jurisdictions:['gdpr'],
+      resourceType:'record',retention:{days:15,policyVersion:'r1'}};
+    const registry=lib=>migrate?{}:{eventRegistry:lib.createOutboxEventRegistry([definition])};
+    const outbox=old.createPostgresOutbox({pool,schemaName,...registry(old)});
     const first=request(),second=request();
+    if (!migrate) for (const input of [first,second]) Object.assign(input.intent,{kind:'read',sensitivity:'restricted',resourceId:id(),
+      eventType:definition.eventType,definitionVersion:definition.version});
     await outbox.transaction(first,()=>{});
-    const previous=old.createPostgresOutboxWorker(workerOptions);
+    const previous=old.createPostgresOutboxWorker({...workerOptions,...registry(old)});
     assert.equal((await previous.runOnce()).succeeded,1);
     await previous.close();
     await outbox.transaction(second,()=>{});
-    await pool.query('BEGIN;'+api.buildPostgresOutboxMigration({schemaName,fromVersion:1})+'COMMIT;');
-    const current=api.createPostgresOutboxWorker(workerOptions);
+    const hold={tenantId:first.tenantId,holdId:id(),reasonCode:'review',policyVersion:'r1'};
+    const lifecycle=(lib,db)=>lib.createPostgresLifecycle({pool:db,schemaName,
+      authorize:scope=>scope.tenantId===hold.tenantId,verify:event=>lib.verifyEvent(event,keys)});
+    const placed=await lifecycle(old,pool).placeHold(hold,{});
+    const evidence='SELECT record_id, evidence_json FROM '+schemaName+'.audit_lifecycle ORDER BY record_id';
+    const historical=(await pool.query(evidence)).rows;
+    assert.equal(historical.length,1);
+    if (migrate) {
+      const client=await pool.connect();
+      try {
+        await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+        await client.query(api.buildPostgresOutboxMigration({schemaName,fromVersion:1}));
+        await client.query(api.buildPostgresLifecycleMigration({schemaName,fromVersion:1}));
+        await client.query('COMMIT');
+      } finally {client.release(true);}
+    }
+    assert.deepEqual(await lifecycle(api,pool).placeHold(hold,{}),placed);
+    assert.deepEqual((await pool.query(evidence)).rows,historical);
+    const upgraded=api.createPostgresOutbox({pool,schemaName,...registry(api)});
+    for (const input of [first,second]) {
+      assert.equal((await upgraded.reconcile(input)).status,'committed');
+      await upgraded.transaction(input,()=>assert.fail('Business operation ran twice'));
+    }
+    const current=api.createPostgresOutboxWorker({...workerOptions,...registry(api)});
     assert.equal((await current.reconcile(first.intent.deliveryId)).status,'succeeded');
     assert.equal((await current.runOnce()).succeeded,1);
     await current.close();
@@ -58,11 +92,13 @@ async function main(){
     try {
       const compare=await api.verifyPostgresSnapshot({pool:restored,schemaName,keys,expectedDigest:before.sha256});
       assert.deepEqual(compare,before);
-      const restart=api.createPostgresOutboxWorker({...rotated,pool:restored});
+      assert.deepEqual((await restored.query(evidence)).rows,historical);
+      assert.equal((await lifecycle(api,restored).releaseHold({...hold,reasonCode:'review_complete'},{})).kind,'release');
+      const restart=api.createPostgresOutboxWorker({...rotated,pool:restored,...registry(api)});
       assert.equal((await restart.reconcile(third.intent.deliveryId)).status,'succeeded');
       assert.equal((await restart.runOnce()).succeeded,0);
       await restart.close();
-      console.log(JSON.stringify({upgrade:true,restore:true,replayDuplicates:0,...compare}));
+      console.log(JSON.stringify({from,migrated:migrate,holdPreserved:true,upgrade:true,restore:true,replayDuplicates:0,...compare}));
     } finally { await restored.end(); }
   } finally {
     try {await pool.query('DROP SCHEMA IF EXISTS '+schemaName+' CASCADE');} finally {await pool.end();}

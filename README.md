@@ -1,10 +1,12 @@
 # AuditWeaver
 
-**0.1.0 PostgreSQL release.** [Choose capture and signing modes](docs/TRANSACTIONAL.md) or [upgrade 0.0.2 and 0.0.3 deployments](docs/TRANSACTIONAL_OPERATIONS.md). Existing workers require the schema 2 migration. JavaScript option validation is stricter.
-
 Privacy-aware, verifiable audit events for Node.js services. Add audit logging to an existing backend, keep your database connections, and record structured evidence for GDPR, CCPA/CPRA and India DPDPA workflows.
 
 Node.js 22+ · CommonJS and ESM · TypeScript declarations · MIT
+
+[Install](#install) · [Quick start](#quick-start) · [Versions and upgrades](#versions-and-upgrades) · [Changelog](CHANGELOG.md) · [Versioning policy](docs/VERSIONING.md)
+
+**Upgrading from 0.0.x?** Review configuration before deployment. PostgreSQL outbox and lifecycle users need a database migration. [Check the steps for your installation](#versions-and-upgrades).
 
 - Framework-independent logger, Express/Fastify/NestJS hooks, version-specific Prisma and native MongoDB observation. [Integration matrix](docs/INTEGRATIONS.md)
 - PostgreSQL, MySQL, MariaDB, Microsoft SQL Server, MongoDB and in-memory transports; custom adapters need only `append(event)`.
@@ -15,7 +17,7 @@ Node.js 22+ · CommonJS and ESM · TypeScript declarations · MIT
 
 ## Documentation
 
-Start with the [0.1.0 developer guide](https://github.com/arjsr33/AuditWeaver/blob/main/docs/GUIDE.md) to install the package, record your first signed event and verify it. For a specific integration, use the guides below.
+Start with the [developer guide](https://github.com/arjsr33/AuditWeaver/blob/main/docs/GUIDE.md) to install the package, record your first signed event and verify it. For a specific integration, use the guides below.
 
 | Task | Guide |
 | --- | --- |
@@ -23,6 +25,26 @@ Start with the [0.1.0 developer guide](https://github.com/arjsr33/AuditWeaver/bl
 | Instrument a service, HTTP framework, Prisma client or native MongoDB collection | [Capture recipes and coverage limits](docs/CAPTURE_GUIDE.md) |
 | Apply a policy, query a tenant, export evidence or diagnose failures | [API and operations reference](docs/API_GUIDE.md) |
 | Follow a real business change through durable capture and an authorized history endpoint | [Express and PostgreSQL walkthrough](docs/APPLICATION_INTEGRATION.md) |
+
+## Versions and upgrades
+
+| npm version | Released (UTC) | What changed | Upgrade guidance |
+| --- | --- | --- | --- |
+| [0.1.0](https://www.npmjs.com/package/auditweaver/v/0.1.0) | 2026-12-26 | Current release. Registered events, role-aware readiness, worker recovery and stricter validation. | Review the steps below before moving from 0.0.x. |
+| [0.0.3](https://www.npmjs.com/package/auditweaver/v/0.0.3) | 2026-12-21 | Development dependency updates. | Same runtime API as 0.0.2. |
+| [0.0.2](https://www.npmjs.com/package/auditweaver/v/0.0.2) | 2026-12-11 | Developer guide and integration recipes. | Same runtime API as 0.0.1. |
+| [0.0.1](https://www.npmjs.com/package/auditweaver/v/0.0.1) | 2026-12-11 | First public release. | Follow the 0.0.x upgrade steps below. |
+
+The registry also lists `0.0.0-stage`, a temporary staging version from the first publication. Use a numbered release for applications. See the [release history](CHANGELOG.md) for details.
+
+### Moving from 0.0.x to 0.1.0
+
+- **Everyone** should remove unknown options, misspellings and unused null defaults. Express users should choose either trusted context or a static tenant ID. Run your application tests with the new package before deploying.
+- **Direct logging** keeps the signed event format. A direct PostgreSQL transport alone needs no outbox or lifecycle migration. Keep historical verification keys and checkpoints.
+- **PostgreSQL outbox** users should verify a backup, drain prepared work, upgrade schema 1 and grants, then start upgraded workers before enabling registered events. Follow the [outbox rollout guide](docs/TRANSACTIONAL_OPERATIONS.md).
+- **Lifecycle** users should pause maintenance and review existing holds before the separate [lifecycle upgrade](docs/LIFECYCLE.md). Run each migration only on its corresponding v1 schema.
+
+Within `0.1.x`, updates preserve supported behavior. A breaking change before 1.0 requires a new minor line and migration notes. [Versioning and compatibility](docs/VERSIONING.md) explains version ranges, deprecations and the policy from 1.0 onward.
 
 ## Install
 

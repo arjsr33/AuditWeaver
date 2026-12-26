@@ -2,7 +2,7 @@
 
 ## Compatibility and rollout
 
-| Surface | 0.0.2 and 0.0.3 | 0.1.0 |
+| Surface | 0.0.1 through 0.0.3 | 0.1.0 |
 | --- | --- | --- |
 | Direct signed schema and verification | Schema 2, HMAC, key resolver, stream checkpoints | Same wire format, optional signed definition provenance, partial/retention indexes, keyset-paginated whole-table snapshot check |
 | Transport health | Combined `ready`, raw grants and index checks | Combined flag retained, separate `writeReady` and `readReady` with schema USAGE, partitioned table (`relkind = 'p'`) awareness |

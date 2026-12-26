@@ -4,17 +4,19 @@ See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 u
 
 A developer usually needs to answer two different questions after a request. “What response did the server send?” belongs in the HTTP hook. “Did this tenant's document actually change?” belongs alongside the business update. This example uses Express 5.3.0, pg 8.23.1 and PostgreSQL 17.12. The package also supports direct event logging and selected ORM operations. [Integration matrix](INTEGRATIONS.md)
 
+Existing schema v1 installations must follow the [upgrade procedure](TRANSACTIONAL_OPERATIONS.md) instead of rerunning creation scripts.
+
 ## Install in the application
 
 From the application's directory, install AuditWeaver and the example's dependencies, then copy the example into your project.
 
 ```sh
-npm install auditweaver@0.0.3 express@5.3.0 pg@8.23.1
+npm install auditweaver@0.1.0 express@5.3.0 pg@8.23.1
 cp node_modules/auditweaver/examples/express-postgres.js ./audit-documents.cjs
 npx --no-install auditweaver doctor
 ```
 
-Generate and review the migrations, then apply them through the application's normal database migration process. Use the same PostgreSQL database for the business table, audit events, outbox and worker state.
+For a new database, generate and review the creation scripts below, then apply them through the application's normal database migration process. Use the same PostgreSQL database for the business table, audit events, outbox and worker state.
 
 ```sh
 npx --no-install auditweaver schema postgres > 001-audit-events.sql

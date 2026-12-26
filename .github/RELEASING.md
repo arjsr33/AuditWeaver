@@ -11,8 +11,22 @@ The release workflow uses [npm trusted publishing](https://docs.npmjs.com/truste
 
 ## Subsequent releases
 
-Update the package version, lockfile, changelog and guide examples together. Push to `main` and wait for **AuditWeaver CI** to pass. Create a stable GitHub release using a tag such as `v0.0.4` at that exact commit. Publishing the release triggers the workflow. A push, a tag alone, a draft or a prerelease does not.
+Select the version using the [compatibility policy](../docs/VERSIONING.md). Review deprecated contracts, supported Node versions, type changes, grants and storage formats. Update the package version, lockfile, README release table, changelog and install examples together. Move the relevant Unreleased notes under a dated heading. Describe breaking changes, affected users, migration order and rollback limits. Run `npm run check` and `npm run test:compat`. The CI package matrix checks installed consumers. The release evidence job checks the published version inventory and exercises upgrades and restores against the exact packed candidate before artifact upload.
+
+With owner approval, follow these publication steps. Push to `main` and wait for **AuditWeaver CI** to pass. Create a stable GitHub release using a tag such as `v0.1.1` at that exact commit. Publishing the release triggers the workflow. A push, a tag alone, a draft or a prerelease does not.
 
 The workflow requires an unexpired CI artifact for the tag's successful push to `main`. It checks the run, ZIP, package manifest and tarball, then publishes those same bytes to the public npm registry with provenance. A manually started run records the workflow's branch commit as its publishing context. The CI receipt identifies the archive's original build commit.
 
 If publication fails or registry propagation is delayed, check the npm version, `dist.integrity` and `dist-tags.latest` before retrying. The workflow skips an identical existing version, refuses conflicting bytes and rejects a new version below `latest`. It does not repair dist-tags. Verify a clean install of the registry version and record the result. Never move a release tag or replace an existing published version.
+
+## After publication
+
+Add the new stable version as a locked baseline in the next change. For example, after publishing 0.1.1, run the following from the repository root.
+
+```sh
+npm install --prefix test/compatibility --package-lock-only --ignore-scripts --no-audit --no-fund --save-exact aw-0-1-1@npm:auditweaver@0.1.1
+npm view auditweaver@0.1.1 dist.integrity
+npm run test:compat
+```
+
+Compare the lock entry to the verified release receipt and registry integrity. Keep earlier aliases, review the PostgreSQL schema path for the new baseline and extend consumer scenarios for new public calls. The CI inventory check requires every numbered stable release. It never executes an unpinned registry version. For an intentional incompatible release, review and document any version-specific test changes alongside the migration.

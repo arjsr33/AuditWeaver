@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import current, * as esm from 'auditweaver';
+
+const require = createRequire(import.meta.url);
+const cjs = require('auditweaver');
+const { dependencies } = require('./package.json');
+const json = value => JSON.parse(JSON.stringify(value));
+
+function compareExports(before, after, format) {
+  for (const [name, value] of Object.entries(before)) {
+    assert(Object.hasOwn(after, name), format + ' removed ' + name);
+    assert.equal(typeof after[name], typeof value, format + ' changed ' + name);
+    if (typeof value === 'function' && value.prototype) {
+      for (const member of Object.getOwnPropertyNames(value.prototype)) {
+        if (typeof Object.getOwnPropertyDescriptor(value.prototype, member).value === 'function') {
+          assert.equal(typeof after[name].prototype?.[member], 'function', name + ' lost ' + member);
+        }
+      }
+    }
+  }
+}
+
+async function produce(api, key) {
+  const transport = new api.MemoryAuditTransport();
+  const logger = api.createAuditLogger({ transport, integrityKey: key, keyId: 'previous', jurisdictions: ['gdpr'] });
+  const context = api.createAuditContext();
+  const bound = context.bind(logger);
+  const exportStream = context.bindStreamExporter(logger, { keys: key, authorize: () => true });
+  const tenantId = randomUUID();
+  const canary = randomUUID();
+  try {
+    return await context.run({ tenantId, actor: { type: 'service', id: randomUUID() }, correlationId: randomUUID() }, async () => {
+      await bound.log({ eventType: 'record.opened', metadata: { accessToken: canary } });
+      await bound.log({ eventType: 'record.changed', outcome: { result: 'success' } });
+      const rows = json(await bound.query({ streamId: logger.streamId }));
+      assert.deepEqual(rows.map(row => row.outcome.result), ['unknown', 'success']);
+      assert(rows.every(row => row.tenantId === tenantId));
+      assert(!JSON.stringify(rows).includes(canary), 'Synthetic secret reached storage');
+      const expectedCheckpoint = json(logger.getCheckpoint());
+      const chunks = [];
+      const manifest = await exportStream({ expectedCheckpoint }, chunk => { chunks.push(chunk); });
+      const content = chunks.join('');
+      assert(!content.includes(canary), 'Synthetic secret reached export');
+      assert.equal(manifest.count, 2);
+      return { rows, expectedCheckpoint, content, manifest: json(manifest), tenantId };
+    });
+  } finally {
+    await logger.close();
+  }
+}
+
+for (const [alias, spec] of Object.entries(dependencies)) {
+  const previous = require(alias);
+  test(spec + ' public entry points and legacy capture contract', async () => {
+    assert.equal(current, cjs);
+    compareExports(previous, cjs, 'CommonJS');
+    compareExports(await import(alias), esm, 'ESM');
+    assert.equal(current.ADAPTER_CONTRACT_VERSION, previous.ADAPTER_CONTRACT_VERSION);
+    const intent = { deliveryId: randomUUID(), occurredAt: new Date().toISOString(), kind: 'update', result: 'success' };
+    assert.deepEqual(current.prepareOutboxIntent(intent), previous.prepareOutboxIntent(intent));
+    assert.throws(() => current.prepareOutboxIntent({ ...intent, metadata: { text: 'unsupported' } }));
+  });
+
+  test(spec + ' stored events, checkpoints and exported evidence', async () => {
+    const key = randomBytes(32);
+    const { rows, expectedCheckpoint, content, manifest, tenantId } = await produce(previous, key);
+    const keys = { previous: key };
+    assert(rows.every(row => current.verifyEvent(row, keys)));
+    assert(current.verifyChain(rows, keys, { expectedCheckpoint }).valid);
+    assert(current.verifyExport(content, manifest, { keys, expectedCheckpoint, tenantId }).valid);
+    assert.equal(current.verifyExport(content, manifest, { keys, expectedCheckpoint, tenantId: randomUUID() }).valid, false);
+    assert.equal(current.verifyChain(rows.slice(0, 1), keys, { expectedCheckpoint }).valid, false);
+    assert.equal(current.verifyEvent(rows[0], { other: randomBytes(32) }), false);
+  });
+}
+
+test('existing consumer behavior on the candidate', async () => {
+  const key = randomBytes(32);
+  const { rows, expectedCheckpoint } = await produce(current, key);
+  assert(current.verifyChain(rows, key, { expectedCheckpoint }).valid);
+});

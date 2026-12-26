@@ -41,6 +41,7 @@
     "lint": "eslint src bin test scripts examples",
     "test:types": "tsc --noEmit -p test/types/tsconfig.json",
     "test:package": "node scripts/package-smoke.js",
+    "test:compat": "node test/compatibility/verify.js",
     "test:integration": "node --test test/integration/*.test.js",
     "check": "npm run lint && npm test && npm run test:types && npm run test:package",
     "pack:dry-run": "npm pack --dry-run"
