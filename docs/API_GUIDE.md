@@ -9,6 +9,7 @@ See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 u
 | `createPostgresTransactionSigner` | Provisional signed batches on a dedicated transaction client |
 | `validatePostgresAuditConfig`, `checkPostgresReadiness` | Configuration-only validation and role-specific catalogue checks |
 | `buildPostgresOutboxMigration`, `buildPostgresLifecycleMigration` | Operator-run upgrades from v1 outbox/worker and v1 lifecycle ledgers to schema 2 |
+| `runAuditWorker`, `summarizeQuarantine` | [Explicit supervision, shutdown and authorized counts](OUTBOX_WORKER.md#supervised-polling). |
 | Worker `health`, `backlog`, `metrics`, `inspectQuarantine`, `recover`, `repairQueue` | Stream-verified readiness, fast queue backlog probe, full metrics (including `unagedSucceeded`), authorized recovery and bounded queue repair |
 | Lifecycle `placeHold`, `releaseHold`, `purge`, `compactOutbox`, `getCompactionRun`, `getRun` | Scope-isolated multi-tenant or `singleTenant` holds, `READ COMMITTED` index-backed purge, and whole-transaction atomic outbox compaction |
 | `verifyPostgresSnapshot` | Whole-table keyset-paginated, multi-key, indexed-column and digest verification |
@@ -204,3 +205,50 @@ async function findSubject(bound, trustedTenantId, opaqueId, historicalPrivacyKe
 - In the default `logger` scope omit both tenant and privacy key ID. This scope does not separate tenants or purposes. Tenant scope requires both identifiers and derives a different digest for each purpose.
 - Use the exact captured string, 1 to 262,144 UTF-8 bytes. Select `actor`, `subject`, `resource`, `request`, `outcome`, `metadata`, `data` or `consumer_request`. For an actor lookup use `purpose: 'actor'` and query `actorId`. Available query filters are unchanged.
 - Only hashed values can match. The helper cannot restore omitted or masked fields, reproduce separate policy transforms or authorize a query. Restrict lookup access, avoid logging search terms and never expose a public digest endpoint. Treat the result as pseudonymous data.
+
+## Optional value scrubbing
+
+Set `redaction: { scrubSecretValues: true }` on `createAuditLogger`. The default is off. Built-in secret field removal and configured pseudonymization still apply. Matching text in ordinary captured values, request text and outcome reasons becomes `[REDACTED]` in full before truncation. The matcher looks for compact three-part JWTs starting with `eyJ`, Bearer credentials of at least eight token characters, common PEM private-key headers and credentials in common database URI schemes. It scans bounded input without parsing tokens or making network requests.
+
+Matching actor, subject and resource identities or types and matches that remain in signed facts or field names cause the call to reject before append. Use opaque references and handle rejection. A placeholder that looks like a credential can also match. Split, encoded or unfamiliar formats can pass. Keep explicit field selection and mandatory denial in place. This setting does not broaden transactional input or change stored evidence.
+
+## Evidence access auditing
+
+Protect a tenant-facing read API with a separate, append-only audit destination. Give the application a narrow, authorized facade. Keep raw loggers, unaudited bindings and database credentials outside the caller's reach.
+
+```js
+// source and witness are separate direct AuditLogger instances.
+const accessAudit = {
+  logger: witness,
+  operatorRef: identity => approvedOperatorUuid(identity.actor)
+};
+const reader = context.bind(source, {
+  accessAudit,
+  authorize: (identity, filters) => mayRead(identity, filters)
+});
+const download = context.bindExporter(source, {
+  accessAudit, keys, authorize: (identity, request) => mayExport(identity, request)
+});
+const stream = context.bindStreamExporter(source, {
+  accessAudit, keys, authorize: (identity, request) => mayExport(identity, request)
+});
+
+await context.run(trustedIdentity, async () => {
+  const rows = await reader.query({ limit: 10 });
+  return rows;
+});
+```
+
+Use your authenticated identity mapping to return an approved lower-case opaque UUID, synchronously or via a promise. Set `accessAudit.signal` to cancel the binding cooperatively. Configure the witness with independent keys, appropriate retention and permission to write operator IDs unchanged. Keep its storage and access controls separate. The API rejects reuse of the same logger or transport object. Operators must also prevent two clients from targeting the same underlying destination.
+
+Only these explicitly configured bindings are covered. Direct database reads, raw logger calls, other bindings, archives and reports are outside this hook. Malformed requests, missing context, recursive calls and unusable operator references fail before an attributable operation can start. A query authorizer receives normalized frozen filters. Authorization must return exactly `true`. Existing export verification, tenant binding and checkpoint requirements still apply.
+
+| Stage | Signed outcome and caller behavior |
+| --- | --- |
+| Authorization rejected or interrupted | `denied` or `error`. No source read. |
+| Admitted | Append `unknown` before reading. A failed append blocks the operation. |
+| Read or verified export finished | Append `success` before returning the result or manifest. Streaming success means the destination callback resolved. |
+| Failed or cancelled during work | Append `failure` and reject. Cancellation is checked between operations and pages and cannot interrupt a running driver call. |
+| Terminal append fails | Reject with a generic error. Treat the attempt as unresolved and reconcile independently. No automatic retries. |
+
+Each operation records `audit.evidence.queried` or `audit.evidence.exported` as `data_access`, tenant, operator and outcome alongside the normal signed envelope. No filters, row content, caller correlation IDs, request details, checkpoint, counts or error strings are copied. Internal export pages generate no extra operations. Concurrent pairs have no shared request ID. These records cannot identify exactly which rows were delivered. A destination may already have received bytes when a later operation fails. Stage output privately and release it only after the promise resolves and the manifest verifies. Do not retry a partial destination blindly.

@@ -4,13 +4,13 @@ const { randomBytes } = require('node:crypto');
 const { cpus, platform, arch } = require('node:os');
 const { createAuditLogger, createPolicyRegistry } = require('../src');
 
-async function measure(concurrency, usePolicy) {
+async function measure(concurrency, usePolicy, scrubSecretValues = false) {
   let maxEnvelope = 0;
   const transport = {async append(event) { maxEnvelope = Math.max(maxEnvelope, Buffer.byteLength(JSON.stringify(event))); }};
   const policyRegistry = createPolicyRegistry();
   policyRegistry.register({id:'bench',version:'v1',rules:[{id:'minimal',priority:1,match:{},capture:'required',fields:[{path:'metadata.code',action:'allow'}]}]});
   policyRegistry.activate('bench','v1');
-  const logger = createAuditLogger({transport,integrityKey:randomBytes(32),...(usePolicy ? {policyRegistry} : {})});
+  const logger = createAuditLogger({transport,integrityKey:randomBytes(32),redaction:{scrubSecretValues},...(usePolicy ? {policyRegistry} : {})});
   const event = {eventType:'sample.updated',actor:{type:'user',id:'opaque'},tenantId:'bench',metadata:{code:'scheduled'}};
   for (let i=0;i<200;i++) await logger.log(event);
   const latencies = [];
@@ -29,7 +29,7 @@ async function measure(concurrency, usePolicy) {
   latencies.sort((a,b)=>a-b);
   const percentile = p => Number(latencies[Math.ceil(p*latencies.length)-1].toFixed(3));
   await logger.close();
-  const result = {concurrency,withPolicy:usePolicy,events:latencies.length,p50ms:percentile(.5),p95ms:percentile(.95),
+  const result = {concurrency,withPolicy:usePolicy,scrubSecretValues,events:latencies.length,p50ms:percentile(.5),p95ms:percentile(.95),
     p99ms:percentile(.99),eventsPerSecond,maxEnvelopeBytes:maxEnvelope,rssGrowthMiB:Number(((maxRss-baseline)/1048576).toFixed(2))};
   return {...result,metBudget:result.p50ms<=10 && result.p95ms<=50 && result.p99ms<=150 &&
     eventsPerSecond>=250 && maxEnvelope<=4096 && result.rssGrowthMiB<=96};
@@ -52,6 +52,7 @@ async function outage() {
 async function main() {
   const runs = [];
   for (const concurrency of [1,16]) for (const policy of [false,true]) runs.push(await measure(concurrency,policy));
+  for (const concurrency of [1,16]) runs.push(await measure(concurrency,false,true));
   const blocked = await outage();
   console.log(JSON.stringify({node:process.version,cpu:cpus()[0].model,os:platform(),arch:arch(),runs,blocked},null,2));
   if (runs.some(row=>!row.metBudget) || !blocked.metBudget) process.exitCode=1;

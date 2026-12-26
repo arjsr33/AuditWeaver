@@ -11,11 +11,11 @@ The release workflow uses [npm trusted publishing](https://docs.npmjs.com/truste
 
 ## Subsequent releases
 
-Use the [mandatory release checklist](../docs/RELEASE_CHECKS.md) for **0.1.1 and every subsequent release**. Run `npm run docs:sync`, review the diff, then run `npm run docs:check` and `npm run check:supply-chain`. Repeat the qualification if the date, docs, lockfiles or candidate change. The tag job repeats these checks in read-only mode and verifies the exact packed consumer before any publishing permission is used.
+Use the [mandatory release checklist](../docs/RELEASE_CHECKS.md) for **every release**. Run `npm run docs:sync`, review the diff, then run `npm run docs:check` and `npm run check:supply-chain`. Repeat the qualification if the date, docs, lockfiles or candidate change. The tag job repeats these checks in read-only mode and verifies the exact packed consumer before any publishing permission is used.
 
 Select the version using the [compatibility policy](../docs/VERSIONING.md). Review deprecated contracts, supported Node versions, type changes, grants and storage formats. Update the package version, lockfile, README release table, changelog and install examples together. Move the relevant Unreleased notes under a dated heading. Describe breaking changes, affected users, migration order and rollback limits. Run `npm run check` and `npm run test:compat`. The CI package matrix checks installed consumers. The release evidence job checks the published version inventory and exercises upgrades and restores against the exact packed candidate before artifact upload.
 
-With owner approval, follow these publication steps. Push to `main` and wait for **AuditWeaver CI** to pass. Create a stable GitHub release using a tag such as `v0.1.1` at that exact commit. Publishing the release triggers the workflow. A push, a tag alone, a draft or a prerelease does not.
+With owner approval, follow these publication steps. Push to `main` and wait for **AuditWeaver CI** to pass. Create a stable GitHub release using the matching version tag at that exact commit. Publishing the release triggers the workflow. A push, a tag alone, a draft or a prerelease does not.
 
 The workflow requires an unexpired CI artifact for the tag's successful push to `main`. It checks the run, ZIP, package manifest and tarball, then publishes those same bytes to the public npm registry with provenance. A manually started run records the workflow's branch commit as its publishing context. The CI receipt identifies the archive's original build commit.
 
@@ -23,12 +23,14 @@ If publication fails or registry propagation is delayed, check the npm version, 
 
 ## After publication
 
-Require the read-only confirmation job and save the registry integrity, signature and provenance results with the original run. Check the live README and doctor output. Add the new stable version as a locked baseline in the next change. For example, after publishing 0.1.1, run the following from the repository root.
+Require the read-only confirmation job and save the registry integrity, signature and provenance results with the original run. Check the live README and doctor output. Add the new stable version as a locked baseline in the next change. Run these commands from the verified release checkout after confirming the live version.
 
 ```sh
-npm install --prefix test/compatibility --package-lock-only --ignore-scripts --no-audit --no-fund --save-exact aw-0-1-1@npm:auditweaver@0.1.1
-npm view auditweaver@0.1.1 dist.integrity
+version=$(node -p "require('./package.json').version")
+alias_name="aw-$(printf '%s' "$version" | tr . -)"
+npm install --prefix test/compatibility --package-lock-only --ignore-scripts --no-audit --no-fund --save-exact "$alias_name@npm:auditweaver@$version"
+npm view "auditweaver@$version" dist.integrity
 npm run test:compat
 ```
 
-Compare the lock entry to the verified release receipt and registry integrity. Keep earlier aliases, review the PostgreSQL schema path for the new baseline and extend consumer scenarios for new public calls. The CI inventory check requires every numbered stable release. It never executes an unpinned registry version. For an intentional incompatible release, review and document any version-specific test changes alongside the migration.
+Compare the lock entry to the verified release receipt and registry integrity. Keep earlier aliases, review the PostgreSQL schema path for the new baseline and extend consumer scenarios for new public calls. The CI inventory check requires every numbered stable release. During a manual dry run on main for an already published tag, the current checker reads the tagged fixtures. Only an absent pin for that same version is permitted after the registry integrity matches. An unchecked Publish input alone cannot relax the check. It never executes an unpinned registry version. For an intentional incompatible release, review and document any version-specific test changes alongside the migration.

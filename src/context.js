@@ -1,4 +1,5 @@
 'use strict';
+const { evidenceAccess } = require('./evidence-access');
 const { optionsFor } = require('./options');
 
 const { AsyncLocalStorage } = require('node:async_hooks');
@@ -105,15 +106,27 @@ function rejectsThenable(result) {
 function createAuditContext() {
   if (arguments.length) throw new TypeError("createAuditContext takes no options");
   const storage = new AsyncLocalStorage();
-  function exporter(logger, options, streaming) {
-    const {authorize,keys}=optionsFor(options,['authorize','keys'],'Exporter');
+  function exporter(logger, options, streaming, allowAudit = true) {
+    const {authorize,keys,accessAudit}=optionsFor(options,allowAudit ? ['authorize','keys','accessAudit'] : ['authorize','keys'],'Exporter');
     if (typeof authorize !== 'function' || !keys) throw new TypeError('Export requires authorization and verification keys');
     const reader = api.bind(logger);
+    const audit = accessAudit === undefined ? null :
+      evidenceAccess(logger, accessAudit, authorize, 'audit.evidence.exported', () => requireScope(storage));
     return async (options, write) => {
       const scope = requireScope(storage);
       if (streaming && typeof write !== 'function') throw new TypeError('A streaming export requires a destination callback');
       dataRecord(options, new Set(['expectedCheckpoint', 'format', 'maxEvents', 'maxBytes']), ['expectedCheckpoint']);
       const request = deepFreeze(snapshotJson(options, {maxBytes:2048, rejectUnsafeKeys:true}));
+      if (audit) return audit(scope.context, request, check => {
+        const guarded = {async query(filters) {
+          check();
+          const rows = await reader.query(filters);
+          check();
+          return rows;
+        }};
+        return exportTenantStream(guarded, {...request, tenantId:scope.context.tenantId, keys},
+          streaming ? async chunk => { check(); await write(chunk); check(); } : undefined);
+      });
       if (await authorize(scope.context, request) !== true) throw new Error('Tenant export denied');
       requireScope(storage);
       const result = await exportTenantStream(reader, {...request, tenantId:scope.context.tenantId, keys}, streaming ? write : undefined);
@@ -157,7 +170,7 @@ function createAuditContext() {
       return dsrWriter({authorize,current:api.current,write:api.bind(logger).log});
     },
     bindControlReporter(logger, options) {
-      const exportRows = exporter(logger, options, false);
+      const exportRows = exporter(logger, options, false, false);
       return async (request, configuration) => {
         dataRecord(configuration, new Set(['asOf','since','policies']), ['asOf','since','policies']);
         const config = snapshotJson(configuration, {maxBytes:4096, rejectUnsafeKeys:true});
@@ -169,12 +182,30 @@ function createAuditContext() {
     },
     bindExporter(logger, options) { return exporter(logger, options, false); },
     bindStreamExporter(logger, options) { return exporter(logger, options, true); },
-    bind(logger) {
+    bind(logger, options = undefined) {
       if (!logger || typeof logger !== 'object' || types.isProxy(logger) || Object.getPrototypeOf(logger) !== AuditLogger.prototype) {
         throw new TypeError('Trusted audit binding requires a direct AuditLogger instance');
       }
       // The intrinsic private-field access also rejects objects with a forged prototype.
       loggerCheckpoint.call(logger);
+      let audit;
+      if (options !== undefined) {
+        const {accessAudit, authorize} = optionsFor(options, ['accessAudit', 'authorize'], 'Bound query');
+        audit = evidenceAccess(logger, accessAudit, authorize, 'audit.evidence.queried', () => requireScope(storage));
+      }
+      async function read(safe, tenantId) {
+        const records = await loggerQuery.call(logger, { ...safe, tenantId });
+        requireScope(storage);
+        if (!Array.isArray(records)) throw new TypeError('Bound audit query returned an invalid result');
+        const snapshot = snapshotJson(records, { maxBytes: MAX_QUERY_BYTES, maxNodes: 200000, rejectUnsafeKeys: true });
+        for (const record of snapshot) {
+          if (!record || typeof record !== 'object' || Array.isArray(record) || !Object.hasOwn(record, 'tenantId') ||
+            record.tenantId !== tenantId) {
+            throw new Error('Bound audit query returned data outside its tenant scope');
+          }
+        }
+        return deepFreeze(snapshot);
+      }
       const bound = {
         async log(input) {
           const scope = requireScope(storage);
@@ -189,17 +220,8 @@ function createAuditContext() {
           const scope = requireScope(storage);
           rejectOverrides(filters, new Set(['tenantId']));
           const safe = validateFilters(filters);
-          const records = await loggerQuery.call(logger, { ...safe, tenantId: scope.context.tenantId });
-          requireScope(storage);
-          if (!Array.isArray(records)) throw new TypeError('Bound audit query returned an invalid result');
-          const snapshot = snapshotJson(records, { maxBytes: MAX_QUERY_BYTES, maxNodes: 200000, rejectUnsafeKeys: true });
-          for (const record of snapshot) {
-            if (!record || typeof record !== 'object' || Array.isArray(record) || !Object.hasOwn(record, 'tenantId') ||
-              record.tenantId !== scope.context.tenantId) {
-              throw new Error('Bound audit query returned data outside its tenant scope');
-            }
-          }
-          return deepFreeze(snapshot);
+          if (audit) return audit(scope.context, Object.freeze(safe), () => read(safe, scope.context.tenantId));
+          return read(safe, scope.context.tenantId);
         }
       };
       return Object.freeze(bound);

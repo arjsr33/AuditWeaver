@@ -11,7 +11,7 @@ const {
   normalizeClassification, normalizeConsumerRequest, resolvePreset, resolveRetention,
   COMPLIANCE_PROFILES, STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics, validateRetentionPolicies
 } = require('./compliance');
-const { normalizeOptions, protectRequestContext, redactObject } = require('./redaction');
+const { assertNoSecretValues, normalizeOptions, protectRequestContext, redactObject } = require('./redaction');
 const { assertRecord, text, snapshotJson, deepFreeze, keyBuffer } = require('./validation');
 const { guardSelectedChanges } = require('./changes');
 const { calculateHash, createCheckpoint } = require('./integrity');
@@ -67,7 +67,7 @@ class AuditLogger {
       throw new TypeError('captureRawRequestIdentifiers must be boolean');
     }
     optionsFor(options.redaction ?? {},['maxDepth','maxArrayLength','maxObjectKeys','maxStringLength','redactKeys','hashKeys',
-      'hashPrefix','requestHeaderAllowlist','requestQueryAllowlist'],'Redaction');
+      'scrubSecretValues','hashPrefix','requestHeaderAllowlist','requestQueryAllowlist'],'Redaction');
     this.redaction = deepFreeze(snapshotJson(options.redaction ?? {}));
     normalizeOptions(this.redaction);
     const customRetention = snapshotJson(options.retentionPolicies ?? {},{rejectUnsafeKeys:true,rejectUndefined:true});
@@ -148,6 +148,9 @@ class AuditLogger {
       if (input[name] != null) assertRecord(input[name], name);
     }
     for (const name of ['actor', 'subject', 'resource']) {
+      if (this.redaction.scrubSecretValues) {
+        assertNoSecretValues([input[name]?.id, input[name]?.type, input[name]?.role]);
+      }
       if (input[name]?.id != null) text(input[name].id, `${name}.id`, 200);
     }
     validateEvidenceOptions(input);
@@ -199,7 +202,12 @@ class AuditLogger {
       applyPolicy(this.#policyRegistry, event, purposeKey('policy'), {
         actorType: input.actor?.type, actorRole: input.actor?.role, resourceType: input.resource?.type
       }, { maxBytes: this.maxEventBytes });
-    return snapshotJson(prepared, { maxBytes: this.maxEventBytes });
+    const safe = snapshotJson(prepared, { maxBytes: this.maxEventBytes });
+    if (this.redaction.scrubSecretValues) {
+      assertNoSecretValues(safe);
+      assertNoSecretValues(this.keyId);
+    }
+    return safe;
   }
 
   async #classified(event, classification, defaults = {}) {

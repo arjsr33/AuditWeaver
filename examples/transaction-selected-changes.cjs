@@ -51,7 +51,7 @@ async function updateWithSelectedAudit({ pool, context, bound, authorize, schema
   let client;
   try { client = await pool.connect(); } catch { throw sourceError('AUDIT_SOURCE_UNAVAILABLE', 'not_started'); }
   let begun = false, commitSent = false, destroy = false, releaseFailed = false;
-  let businessOutcome = 'not_started'; let prepared;
+  let businessOutcome; let prepared;
   try {
     command(await client.query('BEGIN'), 'BEGIN'); begun = true;
     // Fetch only approved fields. Never SELECT * or include credentials in the snapshots.

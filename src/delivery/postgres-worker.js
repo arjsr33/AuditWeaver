@@ -122,6 +122,7 @@ function createPostgresOutboxWorker(input = {}) {
       if (commitSent) { destroyed = true; problem = failure('AUDIT_WORKER_COMMIT_UNKNOWN', 'unknown'); }
       else if (begun) {
         try {
+          // eslint-disable-next-line preserve-caught-error -- Never attach the original driver error to a rollback signal.
           if ((await client.query('ROLLBACK'))?.command !== 'ROLLBACK') throw new Error();
           problem = failures.has(caught) ? caught : failure('AUDIT_WORKER_DELIVERY_FAILED');
         } catch { destroyed = true; problem = failure('AUDIT_WORKER_TRANSACTION_UNKNOWN', 'unknown'); }

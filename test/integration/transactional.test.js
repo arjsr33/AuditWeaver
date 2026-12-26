@@ -61,7 +61,8 @@ scenario('deferred result, generated IDs, concurrent replay, privacy, query, exp
   }));
   assert.equal((await pool.query('SELECT * FROM '+table('business'))).rowCount,1);
   const w=api.createPostgresOutboxWorker(worker);
-  assert.equal((await w.runOnce()).succeeded,1);
+  let batch;await api.runAuditWorker(w,{once:true,onBatch:counts=>{batch=counts;}});
+  assert.equal(batch.succeeded,1);
   const [e]=await storage.query({eventType:tx.intent.eventType,subjectId,tenantId:tx.tenantId});
   assert.equal(e.resource.type,'record');assert.equal(e.resource.id,pair.find(x=>x.value).value);
   assert.equal(e.actor.id,tx.actor.id);assert.equal(e.subject.id,subjectId);
@@ -167,7 +168,11 @@ scenario('worker orders eligible rows by capture, reports safe metrics and gates
   assert.equal((await w.metrics()).pendingDelta,-2);
   await assert.rejects(w.inspectQuarantine({}),{code:'AUDIT_WORKER_FORBIDDEN'});
   await assert.rejects(w.recover(newer.intent.deliveryId,false),{code:'AUDIT_WORKER_FORBIDDEN'});
+  await assert.rejects(api.summarizeQuarantine(w,{}),{code:'AUDIT_WORKER_FORBIDDEN'});
   const list=await w.inspectQuarantine(token);
+  assert.deepEqual(await api.summarizeQuarantine(w,token,1),{
+    sampled:1,limitReached:true,attempts:list[0].attempts,recoveries:list[0].recoveries
+  });
   assert.equal(list.length,1);assert.equal(list[0].deliveryId,newer.intent.deliveryId);
   assert.ok(!JSON.stringify(list).includes(subjectId));
   await assert.rejects(broken.recover(newer.intent.deliveryId,token));

@@ -1,0 +1,65 @@
+'use strict';
+
+const timers = require('node:timers/promises');
+const { optionsFor } = require('../options');
+
+const active = new WeakSet();
+
+function count(value) {
+  if (!Number.isSafeInteger(value) || value < 0) throw new TypeError('Invalid worker count');
+  return value;
+}
+
+// The caller retains ownership of close() and the pool. Never retry a failed
+// operation here. Durable attempts and reconciliation belong to the worker.
+async function runAuditWorker(worker, options) {
+  const { signal, once = false, idleBaseMs = 1000, idleMaxMs = 30000, exitOnQuarantine = false, onBatch } =
+    optionsFor(options, ['signal', 'once', 'idleBaseMs', 'idleMaxMs', 'exitOnQuarantine', 'onBatch'], 'Worker loop');
+  if (typeof worker?.runOnce !== 'function' || typeof worker.health !== 'function' ||
+      typeof once !== 'boolean' || typeof exitOnQuarantine !== 'boolean' ||
+      (onBatch !== undefined && typeof onBatch !== 'function')) throw new TypeError('Invalid worker loop configuration');
+  if ((!once || signal !== undefined) && !(signal instanceof AbortSignal)) throw new TypeError('Worker loop requires an AbortSignal');
+  if (![idleBaseMs, idleMaxMs].every(Number.isSafeInteger) || idleBaseMs < 1 || idleBaseMs > idleMaxMs || idleMaxMs > 3600000) {
+    throw new RangeError('Worker idle delays must be ordered between 1 and 3600000 ms');
+  }
+  if (active.has(worker)) throw new Error('Worker loop already active');
+  active.add(worker);
+  try {
+    if (signal?.aborted) return;
+    let ready;
+    try { ready = (await worker.health()).ready; } catch { throw new Error('Worker health check failed'); }
+    if (ready !== true) throw new Error('Worker is not ready');
+    let idle = idleBaseMs;
+    while (!signal?.aborted) {
+      let batch;
+      try {
+        const { succeeded, retried, quarantined, unknown } = await worker.runOnce();
+        batch = Object.freeze({ succeeded: count(succeeded), retried: count(retried),
+          quarantined: count(quarantined), unknown: count(unknown) });
+      } catch { throw new Error('Worker batch failed'); }
+      try { await onBatch?.(batch); } catch { throw new Error('Worker reporting failed'); }
+      if (batch.unknown) throw new Error('Unknown delivery outcome requires reconciliation');
+      if (batch.quarantined && exitOnQuarantine) throw new Error('Quarantine requires inspection');
+      if (once || signal.aborted) return;
+      if (batch.succeeded) { idle = idleBaseMs; continue; }
+      try { await timers.setTimeout(idle, undefined, { signal }); }
+      catch { if (signal.aborted) return; throw new Error('Worker delay failed'); }
+      idle = Math.min(idle * 2, idleMaxMs);
+    }
+  } finally { active.delete(worker); }
+}
+
+async function summarizeQuarantine(worker, credentials, limit = 25) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError('Inspection limit must be 1 to 100');
+  // Delegate authorization on every call, including on an empty queue.
+  const rows = await worker.inspectQuarantine(credentials, limit);
+  if (!Array.isArray(rows) || rows.length > limit) throw new Error('Invalid quarantine sample');
+  let attempts = 0, recoveries = 0;
+  for (const row of rows) {
+    attempts = count(attempts + count(row.attempts));
+    recoveries = count(recoveries + count(row.recoveries));
+  }
+  return Object.freeze({ sampled: rows.length, limitReached: rows.length === limit, attempts, recoveries });
+}
+
+module.exports = { runAuditWorker, summarizeQuarantine };

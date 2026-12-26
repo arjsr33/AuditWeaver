@@ -437,6 +437,7 @@ function createPostgresOutbox(options = {}) {
         if (begun) {
           try {
             const rolledBack = await client.query('ROLLBACK');
+            // eslint-disable-next-line preserve-caught-error -- Never attach the original driver error to a rollback signal.
             if (rolledBack?.command !== 'ROLLBACK') throw new Error();
             begun = false;
           } catch {

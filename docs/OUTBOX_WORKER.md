@@ -67,3 +67,30 @@ These worker bounds limit work admitted per transaction/run and per delivery att
 Prepared events are restricted to the capture format, snapshotted before persistence and checked against the exact normalization/configuration on recovery. Changing service/environment/retention configuration for existing pending jobs can invalidate their prepared content and quarantine them; do not silently regenerate historical prepared events under a new policy. Use reviewed migration/version decisions. Change streams for key rotation, keep keys required for retained event verification and preserve independent checkpoints. A key holder can forge HMAC evidence; a privileged database writer can rewrite unsigned source/progress/head state.
 
 Recovery is explicit and authorized. Automatic deletion and archival of source/progress rows are outside the worker. Keep source, progress, audit envelopes and stream heads consistent under backup/restore. Deleting a head event while retaining its head causes subsequent work to fail closed. Independent checkpoints and an inventory of streams remain necessary to detect truncation, especially when administrators can alter all database tables.
+
+## Supervised polling
+
+`runAuditWorker(worker, options)` starts only when called. Import it and `summarizeQuarantine` from `auditweaver`. Keep the worker and its pool under one owner. For a complete executable see [the reference worker](../examples/worker/run.cjs).
+
+```js
+const controller = new AbortController();
+const stop = () => controller.abort();
+process.once('SIGTERM', stop);
+try {
+  await runAuditWorker(worker, {
+    signal: controller.signal,
+    idleBaseMs: 1000, idleMaxMs: 30000,
+    exitOnQuarantine: true,
+    onBatch: counts => recordCounts(counts)
+  });
+} finally {
+  process.removeListener('SIGTERM', stop);
+  try { await worker.close(); } finally { await pool.end(); }
+}
+```
+
+Use `{ once: true }` for one batch. Continuous mode requires an AbortSignal. Startup checks readiness once. Only one loop may supervise the same worker instance. Do not call `runOnce` independently while it runs. The observer receives frozen `succeeded`, `retried`, `quarantined` and `unknown` counts. Keep it bounded. Delays double on idle batches up to the maximum and reset on success. The defaults above are in milliseconds, with integer bounds 1 to 3,600,000. Aborting stops new polls, wakes sleeping loops and drains work already started, including the observer. The caller closes resources.
+
+Failed readiness, batch or observer errors and unknown delivery reject the loop. Investigate before restarting. Quarantine stops the loop only with `exitOnQuarantine: true`. The helper adds no retries to durable worker policy. It does not reconcile or recover rows automatically.
+
+`await summarizeQuarantine(worker, credentials, 25)` uses the existing inspection authorization on each call. It returns `sampled`, summed `attempts` and `recoveries`, and `limitReached`. Choose 1–100 rows, default 25. A full sample alone cannot establish the total or prove another row exists. Use worker metrics for totals and authorized inspection for individual decisions.

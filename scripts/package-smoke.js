@@ -39,17 +39,26 @@ try {
     import { createRequire } from 'node:module';
     import * as esm from 'auditweaver';
     const cjs = createRequire(import.meta.url)('auditweaver');
-    for (const name of ['computeAuditPseudonym','createPostgresOutbox','createPostgresOutboxWorker','createPostgresLifecycle','createPostgresPolicyHistory',
+    for (const name of ['runAuditWorker','summarizeQuarantine','computeAuditPseudonym','createPostgresOutbox','createPostgresOutboxWorker','createPostgresLifecycle','createPostgresPolicyHistory',
       'registerFastifyAudit','createNestAuditInterceptor','createPrismaAuditExtension','observeMongoCollection','prepareSelectedChanges','projectAuditError','createCoverageRegistry']) assert.equal(typeof cjs[name],'function');
     assert.deepEqual(Object.keys(esm).filter(k => k !== 'default').sort(), Object.keys(cjs).sort());
     for (const api of [cjs, esm]) {
       const key = randomBytes(32);
       const logger = api.createAuditLogger({ integrityKey: key, transport: new api.MemoryAuditTransport() });
       assert.equal(api.inspectAdapter(logger.transport, 'storage').kind, 'storage');
+      const privateLog = api.createAuditLogger({integrityKey:randomBytes(32), transport:new api.MemoryAuditTransport(),
+        redaction:{scrubSecretValues:true}});
+      const scrubbed = await privateLog.log({eventType:'test',metadata:{note:'Bearer synthetic-placeholder'}});
+      assert.equal(scrubbed.metadata.note,'[REDACTED]');
       const context = api.createAuditContext();
       const bound = context.bind(logger);
       await context.run({ tenantId: 'tenant-01', actor: {type: 'service', id: 'test'}, correlationId: 'req-01' }, async () => {
         await bound.log({eventType:'operation.attempt', operation:{kind:'update',phase:'attempt',result:'unknown',occurredAt:new Date()}});
+        const authorized = context.bind(logger, {authorize: () => true, accessAudit: {logger:privateLog,
+          operatorRef: () => '13aa8c17-ddc1-4549-9850-0aed3d11cc34'}});
+        assert.equal((await authorized.query()).length,1);
+        assert.equal(privateLog.transport.records.at(-1).outcome.result,'success');
+        await privateLog.close();
         const [entry] = await bound.query();
         assert.equal(entry.operation.phase,'attempt');
         assert.equal(entry.correlationId, 'req-01');

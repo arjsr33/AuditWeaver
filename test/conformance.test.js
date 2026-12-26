@@ -20,6 +20,7 @@ test('public fixtures exercise storage, source lifecycle and delivery receipt be
   const delivery={adapterMetadata:{contractVersion:1,kind:'delivery',name:'fixture',capabilities:{buffering:'none',retry:false,reconciliation:false}},
     async deliver(e){return {deliveryId:e.eventId,status:'succeeded'};},async flush(){},async close(){closed=true;}};
   assert.equal((await api.checkDeliveryConformance(delivery,event,event.eventId)).status,'succeeded');
+  assert.equal(closed,true);
   closed=false;
   await assert.rejects(api.checkDeliveryConformance(delivery,event,'wrong-id'),/receipt/u);
   assert.equal(closed,true);

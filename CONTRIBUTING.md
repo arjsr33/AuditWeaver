@@ -1,6 +1,6 @@
 # Contributing
 
-Use Node.js 22 or newer. Install the locked development dependencies and run the local checks before opening a pull request.
+Use a current Node.js 22 (22.13 or later), 24 or 26 for development with [ESLint 10](https://eslint.org/docs/latest/use/migrate-to-10.0.0). The library runtime still supports Node.js 22 and later. Install the locked development dependencies and run the local checks before opening a pull request.
 
 ```sh
 npm ci --ignore-scripts

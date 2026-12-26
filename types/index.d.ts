@@ -160,6 +160,11 @@ export interface AuditArchiveDestination {
     commit(manifest:ExportManifest):Promise<{runId:string;sha256:string;objectVersion:string}>;
   }>
 }
+export interface EvidenceAccessAudit {
+  logger: AuditLogger;
+  operatorRef:(context:TrustedAuditContext)=>string|Promise<string>;
+  signal?:HostAbortSignal;
+}
 export interface AuditContext {
   bindArchiver(logger:AuditLogger,options:{keys:VerificationKeys;destination:AuditArchiveDestination;
     authorize:(context:TrustedAuditContext,request:Readonly<TenantStreamExport>)=>boolean|Promise<boolean>}):
@@ -168,18 +173,20 @@ export interface AuditContext {
     (evidence:DsrEvidence)=>Promise<AuditEvent>;
   bindControlReporter(logger:AuditLogger, options:{keys:VerificationKeys;authorize:(context:TrustedAuditContext,request:Readonly<TenantStreamExport>)=>boolean|Promise<boolean>}):
     (request:Omit<TenantStreamExport,'format'>,config:{asOf:Date|string;since:Date|string;policies:Partial<Record<ControlId,string>>})=>Promise<ControlEvidenceReport>;
-  bindStreamExporter(logger: AuditLogger, options:{keys:VerificationKeys; authorize:(context:TrustedAuditContext,
+  bindStreamExporter(logger: AuditLogger, options:{accessAudit?:EvidenceAccessAudit; keys:VerificationKeys; authorize:(context:TrustedAuditContext,
     request:Readonly<TenantStreamExport>)=> boolean | Promise<boolean>}):
     (request:TenantStreamExport, write:(chunk:string)=>void|Promise<void>)=>Promise<ExportManifest>;
-  bindExporter(logger: AuditLogger, options: {keys: VerificationKeys; authorize: (context: TrustedAuditContext,
+  bindExporter(logger: AuditLogger, options: {accessAudit?:EvidenceAccessAudit; keys: VerificationKeys; authorize: (context: TrustedAuditContext,
     request: Readonly<TenantStreamExport>) => boolean | Promise<boolean>}):
     (request: TenantStreamExport) => Promise<{readonly content:string; readonly manifest:ExportManifest}>;
   run<T>(context: TrustedAuditContext, callback: () => T): T;
   current(): TrustedAuditContext;
-  bind(logger: AuditLogger): BoundAuditLogger;
+  bind(logger: AuditLogger, options?:{accessAudit:EvidenceAccessAudit;
+    authorize:(context:TrustedAuditContext,filters:Readonly<Omit<QueryFilters,'tenantId'>>)=>boolean|Promise<boolean>}): BoundAuditLogger;
 }
 export function createAuditContext(): AuditContext;
 export interface RedactionOptions {
+  scrubSecretValues?: boolean;
   redactKeys?: string[]; hashKeys?: string[]; hashPrefix?: string;
   maxDepth?: number; maxArrayLength?: number; maxObjectKeys?: number; maxStringLength?: number;
   requestHeaderAllowlist?: string[]; requestQueryAllowlist?: string[];
@@ -583,6 +590,16 @@ export function createPostgresOutboxWorker<Auth=unknown>(options:WorkerSchemaOpt
   runOnce():Promise<{readonly succeeded:number;readonly retried:number;readonly quarantined:number;readonly unknown:number;readonly bytes:number;readonly receipts:readonly WorkerReceipt[]}>;
   reconcile(deliveryId:string):Promise<WorkerReceipt|{readonly deliveryId:string;readonly status:'not_observed'}>;close():Promise<void>
 };
+
+export type WorkerBatchCounts = Readonly<{succeeded:number; retried:number; quarantined:number; unknown:number}>;
+export type AuditWorkerLoopOptions = ({once:true; signal?:HostAbortSignal} | {once?:false; signal:HostAbortSignal}) & {
+  idleBaseMs?:number; idleMaxMs?:number; exitOnQuarantine?:boolean;
+  onBatch?:(batch:WorkerBatchCounts)=>void|Promise<void>;
+};
+export function runAuditWorker(worker:Pick<ReturnType<typeof createPostgresOutboxWorker>,'health'|'runOnce'>,
+  options:AuditWorkerLoopOptions):Promise<void>;
+export function summarizeQuarantine<Auth>(worker:Pick<ReturnType<typeof createPostgresOutboxWorker<Auth>>,'inspectQuarantine'>,
+  credentials:Auth,limit?:number):Promise<Readonly<{sampled:number; limitReached:boolean; attempts:number; recoveries:number}>>;
 
 export function createCoverageRegistry():{
   registerRoutes<R,T>(config:{sourceId:string;routes:readonly {method:string;template:string}[]},emit:(request:R,event:AuditEventInput)=>Promise<T>):

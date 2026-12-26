@@ -11,6 +11,7 @@ const {checkStorageConformance, checkInstrumentationConformance, checkDeliveryCo
 const { projectAuditError } = require('./errors');
 const { createCoverageRegistry } = require('./coverage');
 const { prepareSelectedChanges } = require('./changes');
+const { runAuditWorker, summarizeQuarantine } = require('./delivery/worker-loop');
 const { createPostgresOutboxWorker, buildPostgresOutboxWorkerSchema } = require('./delivery/postgres-worker');
 const { buildPostgresPolicySchema, createPostgresPolicyHistory } = require('./policy/postgres');
 const { CONTROL_CATALOG } = require('./controls/report');
@@ -35,6 +36,7 @@ module.exports = {
   verifyPostgresSnapshot,
   validatePostgresAuditConfig,
   verifyExport, checkPolicyObligations, checkStorageConformance, checkInstrumentationConformance, checkDeliveryConformance,
+  runAuditWorker, summarizeQuarantine,
   projectAuditError, createCoverageRegistry, prepareSelectedChanges, createPostgresOutboxWorker, buildPostgresOutboxWorkerSchema,
   createPolicyBoundPostgresOutbox, createPostgresOutboxPolicyResolver,
   buildPostgresPolicySchema, createPostgresPolicyHistory,

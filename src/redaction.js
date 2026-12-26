@@ -29,6 +29,9 @@ function normalizeOptions(options = {}) {
     throw new TypeError('Redaction options must be an object');
   }
   const merged = { ...DEFAULT_OPTIONS, ...options };
+  if (merged.scrubSecretValues !== undefined && typeof merged.scrubSecretValues !== 'boolean') {
+    throw new TypeError('scrubSecretValues must be boolean');
+  }
   for (const [key, upper] of Object.entries({
     maxDepth: 100, maxArrayLength: 10000, maxObjectKeys: 10000, maxStringLength: 1000000
   })) {
@@ -85,6 +88,35 @@ function createDigest(value, secret, hashPrefix = 'hmac') {
   return `${hashPrefix}:${crypto.createHmac('sha256', secret).update(digestValue(value)).digest('hex')}`;
 }
 
+// Fixed prefixes and delimiter-disjoint components keep each scan linear in
+// the bounded input. Never emit a matching fragment or truncate before testing.
+const CREDENTIAL_PATTERNS = [
+  /\bBearer[ \t]+[a-z0-9._~+/-]{8,}/iu,
+  /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/u,
+  /-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----/u,
+  /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|mssql|sqlserver|rediss?):\/\/[^/:\s@]+:[^/\s@]+@/iu
+];
+function credential(value) {
+  return typeof value === 'string' && CREDENTIAL_PATTERNS.some(pattern => pattern.test(value));
+}
+
+// Walk only the already bounded, plain JSON snapshot. Identifiers, field names
+// and policy facts that survive minimization cannot safely be rewritten.
+function assertNoSecretValues(value) {
+  if (credential(value)) throw new TypeError('Credential pattern in audit evidence');
+  if (value && typeof value === 'object') {
+    for (const key of Object.keys(value)) {
+      if (credential(key)) throw new TypeError('Credential pattern in audit evidence');
+      assertNoSecretValues(value[key]);
+    }
+  }
+}
+
+function protectString(value, options) {
+  if (options.scrubSecretValues && credential(value)) return '[REDACTED]';
+  return truncateString(value, options.maxStringLength);
+}
+
 function truncateString(value, maxStringLength) {
   return typeof value === 'string' && value.length > maxStringLength
     ? `${value.slice(0, maxStringLength)}...[truncated]` : value;
@@ -112,7 +144,7 @@ function redactObject(value, options = {}, secret, depth = 0) {
   const seen = new Set();
   function visit(item, level) {
     if (item === undefined || item === null) return item;
-    if (typeof item === 'string') return truncateString(item, merged.maxStringLength);
+    if (typeof item === 'string') return protectString(item, merged);
     if (typeof item === 'number' && Number.isFinite(item)) return item;
     if (typeof item === 'boolean') return item;
     if (item instanceof Date) return Date.prototype.toISOString.call(item);
@@ -184,13 +216,13 @@ function protectRequestContext(request = {}, secret, options = {}) {
     if (normalized[field] !== null && typeof normalized[field] !== 'string') {
       throw new TypeError(`Request ${field} must be a string`);
     }
-    normalized[field] = truncateString(normalized[field], merged.maxStringLength);
+    normalized[field] = protectString(normalized[field], merged);
   }
   for (const [field, hashField] of [['ip', 'ipHash'], ['userAgent', 'userAgentHash']]) {
     if (request[field] !== undefined && request[field] !== null && request[field] !== '') {
       if (typeof request[field] !== 'string') throw new TypeError(`Request ${field} must be a string`);
       normalized[hashField] = createDigest(request[field], secret, merged.hashPrefix);
-      if (options.captureRawRequestIdentifiers === true) normalized[field] = truncateString(request[field], merged.maxStringLength);
+      if (options.captureRawRequestIdentifiers === true) normalized[field] = protectString(request[field], merged);
     }
   }
   const headers = selectAllowed(request.headers, merged.requestHeaderAllowlist, true);
@@ -204,5 +236,5 @@ module.exports = {
   isPseudonymizedKey: (key) => HASHABLE_KEYS.has(normalizeKey(key)),
   isMandatorySecretKey: (name) => REDACT_ONLY_KEYS.has(normalizeKey(name)),
   DEFAULT_REDACTION_OPTIONS: DEFAULT_OPTIONS,
-  compact, createDigest, getIpPrefix, normalizeOptions, protectRequestContext, redactObject, stripQueryString
+  assertNoSecretValues, compact, createDigest, getIpPrefix, normalizeOptions, protectRequestContext, redactObject, stripQueryString
 };

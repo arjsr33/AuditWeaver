@@ -82,6 +82,25 @@ for (const [alias, spec] of Object.entries(dependencies)) {
     assert.throws(() => current.prepareOutboxIntent({ ...intent, metadata: { text: 'unsupported' } }));
   });
 
+  test(spec + ' verifier accepts opt-in signed access events and scrubbed records', async () => {
+    const integrityKey = randomBytes(32);
+    const sink = new current.MemoryAuditTransport();
+    const witness = current.createAuditLogger({integrityKey,transport:sink,redaction:{scrubSecretValues:true}});
+    const source = current.createAuditLogger({integrityKey:randomBytes(32),transport:new current.MemoryAuditTransport()});
+    try {
+      const context = current.createAuditContext();
+      const actor = {type:'operator',id:randomUUID()};
+      const accessAudit = {logger:witness,operatorRef:identity=>identity.actor.id};
+      const tenantId = randomUUID();
+      await witness.log({tenantId,eventType:'test',metadata:{note:'Bearer synthetic-placeholder'}});
+      await context.run({tenantId,actor,correlationId:randomUUID()},()=>
+        context.bind(source,{accessAudit,authorize:()=>true}).query());
+      assert.equal(sink.records[0].metadata.note,'[REDACTED]');
+      assert.equal(sink.records.length,3);
+      assert(previous.verifyChain(json(sink.records),integrityKey,{expectedCheckpoint:json(witness.getCheckpoint())}).valid);
+    } finally { await source.close(); await witness.close(); }
+  });
+
   test(spec + ' stored events, checkpoints and exported evidence', async () => {
     const key = randomBytes(32);
     const { rows, expectedCheckpoint, content, manifest, tenantId } = await produce(previous, key);

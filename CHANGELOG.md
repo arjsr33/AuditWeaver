@@ -2,6 +2,23 @@
 
 See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#versions-and-upgrades). Dates are UTC.
 
+## 0.1.2 - 2026-12-26
+
+**Highlights.** Optional value scrubbing, supervised outbox polling, quarantine counts and signed evidence access records.
+
+**Upgrade.** Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly.
+
+### Added
+
+- Enable `redaction.scrubSecretValues` on a direct logger to detect selected credential formats before signing.
+- Use `runAuditWorker` with an explicit abort signal or a single batch. Use `summarizeQuarantine` with existing inspection authority.
+- Supply a separate logger and an approved operator reference for authorized tenant queries and exports. Read the [failure and delivery guarantees](docs/API_GUIDE.md#evidence-access-auditing) first.
+
+### Maintenance
+
+- Dry runs of an already published release can verify its original tag before the tag's own compatibility fixture was added.
+- Updated development lint tooling. Prisma support remains pinned to 6.19.3.
+
 ## 0.1.1 - 2026-12-26
 
 **Highlights.** Pseudonym lookup, offline PostgreSQL migration commands and automated release checks.

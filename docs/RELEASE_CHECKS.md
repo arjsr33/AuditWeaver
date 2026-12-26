@@ -1,6 +1,6 @@
 # Release checks for every version
 
-Use this checklist for **0.1.1 and every later update**, including documentation and maintenance patches. Keep a dated record with the reviewer, version, commit, commands, runtimes, results, unresolved items, artifact hashes and links to the CI and publishing runs. Keep credentials, customer data and private logs out of that record.
+Use this checklist for **every release**, including documentation and maintenance patches. Keep a dated record with the reviewer, version, commit, commands, runtimes, results, unresolved items, artifact hashes and links to the CI and publishing runs. Keep credentials, customer data and private logs out of that record.
 
 ## Prepare the release commit
 
@@ -26,12 +26,12 @@ The supply-chain job checks the root, Prisma and published-consumer lockfiles fo
 ## Qualify the exact release
 
 - [ ] Require all CI jobs on the exact push to main. Include supported Node versions, five database engines, permissions, Prisma, recovery, failover and compatibility with every stable baseline. Investigate unexpected skips. Inspect the packed file list, examples, license, dependency tree and absence of private material. Check the installed application and the upgrade and restore results for the exact CI archive.
-- [ ] For **0.1.1**, confirm lookup parity with historical logger and tenant digests and check both migration previews on v1 restores. Verify 0.1.0 works without changing schemas, grants, keys or configuration. Retain all four earlier stable baselines. Record the reviewed version, UTC date, archive SHA-256 and SHA-512 integrity alongside the test results.
+- [ ] Exercise new features and existing contracts against every prior stable baseline. Include pseudonym lookup with historical keys and migration previews on applicable restores. For patches, verify that supported installations in the same minor line retain their schemas, grants, keys and configuration. Record the reviewed version, UTC date, archive SHA-256 and SHA-512 integrity alongside the test results.
 - [ ] Obtain explicit owner approval. Confirm release notes describe the same changes as the reviewed archive. A published stable GitHub release starts automatic npm publication. Never upload a local candidate. If the target changes, repeat the checks on the new commit.
 
 ## At publication
 
-1. The verification job checks release identity, successful main CI, artifact ID and digest, tarball receipt, manifest and registry state. It checks out the resolved commit, repeats the supply-chain, documentation and stable-version inventory checks, and compares a fresh pack against the CI archive through the installed-package tests. A dry run must pass.
+1. The verification job checks release identity, successful main CI, artifact ID and digest, tarball receipt, manifest and registry state. It checks out the resolved commit, repeats the supply-chain, documentation and stable-version inventory checks, and compares a fresh pack against the CI archive through the installed-package tests. A dry run must pass. A manual rehearsal on main with Publish unchecked may omit only the tagged version’s own absent fixture after the registry confirms identical archive integrity. Every other stable pin remains mandatory. Ordinary CI and publication keep the full check.
 2. Only the publishing job receives the OIDC permission for [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/). It rechecks the SHA-256 digest and submits those same bytes with scripts disabled and provenance enabled.
 3. Require the read-only confirmation job. It checks the public `latest` tag, downloaded SHA-256 and SHA-512, a clean install with scripts disabled, npm registry signature and [provenance](https://docs.npmjs.com/generating-provenance-statements/). Match the package, repository, workflow, ref, commit and run attempt. For a manual dispatch, distinguish the publishing workflow commit on main from the build commit in the CI receipt.
 

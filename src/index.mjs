@@ -6,6 +6,7 @@ export const {
   verifyPostgresSnapshot,
   validatePostgresAuditConfig,
   verifyExport, checkPolicyObligations, checkStorageConformance, checkInstrumentationConformance, checkDeliveryConformance,
+  runAuditWorker, summarizeQuarantine,
   projectAuditError, createCoverageRegistry, prepareSelectedChanges, createPostgresOutboxWorker, buildPostgresOutboxWorkerSchema,
   createPolicyBoundPostgresOutbox, createPostgresOutboxPolicyResolver,
   buildPostgresPolicySchema, createPostgresPolicyHistory,
