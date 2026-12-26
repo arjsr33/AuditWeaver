@@ -1,5 +1,7 @@
 # Configure an audit database
 
+For MySQL, MariaDB, SQL Server and MongoDB, see the [transaction and recovery guide](TRANSACTIONAL_DATABASES.md), [SQL grants and isolation](SQL_OPERATIONS.md), [MongoDB setup](MONGODB_OPERATIONS.md) and [worker operations](PORTABLE_WORKER.md).
+
 See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
 
 Choose one connection module below, save it as `audit-store.mjs`, then run the [round-trip check](#verify-a-write-and-read) from the same directory. Each module exports `transport` and `closeStore()`. An existing service can use its own connected pool or collection in the same constructor. Instantiate the transport once per application instance.
@@ -8,8 +10,8 @@ Choose one connection module below, save it as `audit-store.mjs`, then run the [
 | --- | --- | --- |
 | [PostgreSQL](#postgresql) | 17.12 / pg 8.23.1 | SQL migration |
 | [MySQL](#mysql) | 8.0 / mysql2 3.27.0 | SQL migration |
-| [MariaDB](#mariadb) | 11.4.13 / mariadb 3.5.4 | SQL migration |
-| [Microsoft SQL Server](#microsoft-sql-server) | 16.0.4305.5 / mssql 12.7.13 | SQL migration |
+| [MariaDB](#mariadb) | 10.11.20 and 11.4.13 / mariadb 3.5.4 | SQL migration |
+| [Microsoft SQL Server](#microsoft-sql-server) | [15.0.4520.7 and 16.0.4305.5](SQL_OPERATIONS.md#transaction-boundaries-and-tested-coverage) / mssql 12.7.13 | SQL migration |
 | [MongoDB](#mongodb) | 7.0.50 / mongodb 7.10.0 | Initialize collection indexes |
 | [Memory or custom storage](#memory-and-custom-storage) | Node.js 22+ | Application code |
 

@@ -119,6 +119,11 @@ function createPolicyBoundPostgresOutbox(options = {}) {
   const { policyHistory, policyCredentials, policyRevision, ...outboxOptions } = optionsFor(options,
     [...require('./postgres-outbox').captureKeys,'policyHistory','policyCredentials','policyRevision'],'Policy-bound outbox');
   if (Object.hasOwn(outboxOptions, 'policyAdmission')) throw new TypeError('Caller-provided outbox policy admission is not supported');
+  const admission = createAdmission(policyHistory,policyCredentials,policyRevision,outboxOptions.eventRegistry);
+  return require('./postgres-outbox').createPostgresOutbox({ ...outboxOptions, policyAdmission: admission });
+}
+
+function createAdmission(policyHistory,policyCredentials,policyRevision,eventRegistry) {
   const expected = revision(policyRevision);
   const load = historySource({ policyHistory, policyCredentials });
   // Pinned revisions are immutable once verified against authorized history.
@@ -134,10 +139,10 @@ function createPolicyBoundPostgresOutbox(options = {}) {
   }
   const admission = Object.freeze({ async begin(transaction, deferred) {
     const selection = await resolvedSelection();
-    return Object.freeze({ primaryBinding: deferred ? null : bindingFor(selection, transaction, transaction.intent,outboxOptions.eventRegistry), bind: (intent) => bindingFor(selection, transaction, intent,outboxOptions.eventRegistry) });
+    return Object.freeze({ primaryBinding: deferred ? null : bindingFor(selection, transaction, transaction.intent,eventRegistry), bind: (intent) => bindingFor(selection, transaction, intent,eventRegistry) });
   } });
   ADMISSIONS.add(admission);
-  return require('./postgres-outbox').createPostgresOutbox({ ...outboxOptions, policyAdmission: admission });
+  return admission;
 }
 
 function createPostgresOutboxPolicyResolver(options = {}) {
@@ -183,6 +188,6 @@ function createPostgresOutboxPolicyResolver(options = {}) {
   return Object.freeze(resolver);
 }
 
-module.exports = { createPolicyBoundPostgresOutbox, createPostgresOutboxPolicyResolver, normalizeOutboxPolicyBinding,
+module.exports = { createAdmission, createPolicyBoundPostgresOutbox, createPostgresOutboxPolicyResolver, normalizeOutboxPolicyBinding,
   isOutboxPolicyAdmission: (value) => ADMISSIONS.has(value), isOutboxPolicyResolver: (value) => RESOLVERS.has(value),
   isOutboxPolicyError: (value) => FAILURES.has(value) };

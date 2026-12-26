@@ -4,17 +4,22 @@ See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#ve
 
 ## 0.1.2 - 2026-12-26
 
-**Highlights.** Optional value scrubbing, supervised outbox polling, quarantine counts and signed evidence access records.
+**Highlights.** Optional value scrubbing, supervised delivery, signed evidence access and four more transactional backends.
 
 **Upgrade.** Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly.
 
 ### Added
+
+- Add opt-in same-database capture, policy history, provisional signing, workers, authorized lifecycle operations and snapshot comparison for MySQL, MariaDB, SQL Server and MongoDB replica sets. Review [setup, permissions and tested boundaries](docs/TRANSACTIONAL_DATABASES.md) before installing any new objects.
+- Report role-specific direct storage readiness and offer bounded expiry batches and driver-specific operation timeouts.
 
 - Enable `redaction.scrubSecretValues` on a direct logger to detect selected credential formats before signing.
 - Use `runAuditWorker` with an explicit abort signal or a single batch. Use `summarizeQuarantine` with existing inspection authority.
 - Supply a separate logger and an approved operator reference for authorized tenant queries and exports. Read the [failure and delivery guarantees](docs/API_GUIDE.md#evidence-access-auditing) first.
 
 ### Maintenance
+
+- Combine PostgreSQL quota aggregation and enqueue in one statement after taking the existing admission lock. Keep the same exact count and byte limits, schemas and replay identities.
 
 - Dry runs of an already published release can verify its original tag before the tag's own compatibility fixture was added.
 - Updated development lint tooling. Prisma support remains pinned to 6.19.3.

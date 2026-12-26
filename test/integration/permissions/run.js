@@ -74,10 +74,20 @@ async function probe(kind) {
     } finally { await client.close(); }
   }
   if (kind === 'mongodb') {
-    const client = new (requireRoot('mongodb').MongoClient)(`mongodb://127.0.0.1:${config.port}`, {
+    const client = new (requireRoot('mongodb').MongoClient)(`mongodb://127.0.0.1:${config.port}/?directConnection=true`, {
       auth: { username: 'root', password }, authSource: 'admin', authMechanism: 'SCRAM-SHA-256', serverSelectionTimeoutMS: 2000
     });
-    try { await client.connect(); return (await client.db('admin').command({ buildInfo: 1 })).version; }
+    try {
+      await client.connect();
+      const db = client.db('admin');
+      const hello = await db.command({hello:1});
+      if (!hello.setName) {
+        await db.command({replSetInitiate:{_id:'aw',members:[{_id:0,host:'localhost:27017'}]}});
+        throw new Error('Awaiting MongoDB primary election');
+      }
+      if (hello.setName!=='aw' || !hello.isWritablePrimary) throw new Error('MongoDB primary unavailable');
+      return (await db.command({buildInfo:1})).version;
+    }
     finally { await client.close(); }
   }
   const client = new (requireRoot('pg').Client)({ ...config, connectionTimeoutMillis: 2000 });
@@ -104,6 +114,16 @@ async function execute(file, env) {
       for (const key of Object.keys(environment)) args.push('--env', key);
       if (kind === 'mysql') {
         args.push('--tmpfs', '/run/aw-tls:rw,size=1m,mode=0755', '--entrypoint', 'sh', image, '-ec', mysqlEntrypoint);
+      } else if (kind === 'mongodb') {
+        // Generate an ephemeral internal replica key on container tmpfs. Never
+        // pass the key material in Docker arguments or write it to the host.
+        args.push('--tmpfs','/run/aw-mongo:rw,size=1m,mode=0755','--entrypoint','sh',image,'-ec',`
+          umask 077
+          openssl rand -base64 256 > /run/aw-mongo/key
+          chown mongodb:mongodb /run/aw-mongo/key
+          umask 022
+          exec docker-entrypoint.sh mongod --bind_ip_all --replSet aw --keyFile /run/aw-mongo/key --wiredTigerCacheSizeGB 0.25
+        `);
       } else args.push(image);
       docker(args, { ...process.env, ...environment });
       created.push(name);
@@ -126,6 +146,8 @@ async function execute(file, env) {
       AUDIT_MONGODB_PERMISSIONS_PORT: String(ports.mongodb), AUDIT_POSTGRES_PORT: String(ports.postgres) };
     console.log(`Permissions versions: ${JSON.stringify(versions)}; Node ${process.version}`);
     await execute('test/integration/permissions.test.js', env);
+    await execute('test/integration/permissions/sql-parity.test.js', env);
+    await execute('test/integration/permissions/mongodb.test.js', env);
     // Relevant capture callback-lifetime regression, independently of worker recovery.
     await execute('test/integration/outbox.test.js', env);
     await execute('test/integration/outbox-policy.test.js', env);

@@ -8,7 +8,7 @@ const selected = process.env.AUDIT_INTEGRATION_DATABASES?.split(',');
 test('native MongoDB wrapper captures four scoped statement methods and preserves driver failures', {
   skip:process.env.AUDIT_INTEGRATION !== '1' || Boolean(selected && !selected.includes('mongodb')), timeout:60000
 }, async () => {
-  const mongo = new MongoClient('mongodb://127.0.0.1:'+(process.env.AUDIT_MONGODB_PORT || 12717), {serverSelectionTimeoutMS:10000});
+  const mongo = new MongoClient('mongodb://127.0.0.1:'+(process.env.AUDIT_MONGODB_PORT || 12717), {directConnection:true,serverSelectionTimeoutMS:10000});
   const db = mongo.db('auditweaver_test'), name='source_'+randomUUID().replaceAll('-',''), collection=db.collection(name);
   const key = randomBytes(32), logger = createAuditLogger({integrityKey:key,transport:new MemoryAuditTransport()});
   const context = createAuditContext(), bound = context.bind(logger);

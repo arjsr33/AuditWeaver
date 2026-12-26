@@ -1,5 +1,7 @@
 # PostgreSQL upgrade and operations
 
+For MySQL, MariaDB, SQL Server and MongoDB, see the [transaction and recovery guide](TRANSACTIONAL_DATABASES.md), [SQL grants and isolation](SQL_OPERATIONS.md), [MongoDB setup](MONGODB_OPERATIONS.md) and [worker operations](PORTABLE_WORKER.md).
+
 ## Compatibility and rollout
 
 | Surface | 0.0.1 through 0.0.3 | 0.1.x |

@@ -51,10 +51,21 @@ services:
       retries: 30
   mongodb:
     image: mongo:7
+    command: ["mongod", "--replSet", "aw", "--port", "12717", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
     ports:
-      - "127.0.0.1:12717:27017"
+      - "127.0.0.1:12717:12717"
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ ping: 1 }).ok"]
+      test:
+        - CMD
+        - mongosh
+        - --port
+        - "12717"
+        - --quiet
+        - --eval
+        - >-
+          const hello = db.adminCommand({hello:1});
+          if (!hello.setName) {rs.initiate({_id:'aw',members:[{_id:0,host:'localhost:12717'}]});quit(1);}
+          quit(hello.setName === 'aw' && hello.isWritablePrimary ? 0 : 1);
       interval: 5s
       timeout: 5s
       retries: 30

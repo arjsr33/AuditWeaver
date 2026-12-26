@@ -1,0 +1,24 @@
+# Disposable local fixtures only. Keep all private key material in the container.
+services:
+  mysql:
+    tmpfs:
+      - /run/aw-tls:rw,size=1m,mode=0755
+    environment:
+      MYSQL_ROOT_HOST: "%"
+    entrypoint:
+      - sh
+      - -ec
+      - |
+          umask 077
+          cd /run/aw-tls
+          openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=AuditWeaver fixture CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -keyout ca.key -out ca.pem
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost -keyout server.key -out server.csr
+          printf '%s\n' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' 'basicConstraints=CA:FALSE' > server.ext
+          openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile server.ext -out server.pem
+          rm ca.key
+          chown mysql:mysql ca.pem server.key server.pem
+          cd /
+          umask 022
+          exec docker-entrypoint.sh mysqld --require-secure-transport=ON --ssl-ca=/run/aw-tls/ca.pem \
+            --ssl-cert=/run/aw-tls/server.pem --ssl-key=/run/aw-tls/server.key

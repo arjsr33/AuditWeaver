@@ -612,4 +612,4 @@ function createPostgresLifecycle(options = {}) {
   });
 }
 
-module.exports = { buildPostgresLifecycleSchema, buildPostgresLifecycleMigration, createPostgresLifecycle };
+module.exports = { input, failure, validateAndNormalizeRecord, buildPostgresLifecycleSchema, buildPostgresLifecycleMigration, createPostgresLifecycle };

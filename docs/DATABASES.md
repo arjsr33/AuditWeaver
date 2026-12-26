@@ -1,5 +1,7 @@
 # Database adapters
 
+For MySQL, MariaDB, SQL Server and MongoDB, see the [transaction and recovery guide](TRANSACTIONAL_DATABASES.md), [SQL grants and isolation](SQL_OPERATIONS.md), [MongoDB setup](MONGODB_OPERATIONS.md) and [worker operations](PORTABLE_WORKER.md).
+
 For installation commands, database connection modules and an end-to-end health/write/read check, use the [database setup recipes](DATABASE_SETUP.md).
 
 Auditweaver uses the connection pools that your application already owns. Install only the driver you need. The package has no database-driver runtime dependency. Schema creation and MongoDB index initialization are explicit deployment steps; constructors do not connect, create databases, or alter schemas. Pool shutdown remains your application's responsibility.
@@ -138,7 +140,7 @@ Queries do **not** authorize users or enforce tenant isolation automatically. En
 
 The low-level `purgeExpired(cutoff)` deletes every eligible row in the configured table or collection across tenants. It checks indexed expiry and the hold recorded at event creation. Grant this operation only to a separate maintenance identity for a deployment that uses those creation-time fields as its entire hold model.
 
-For holds imposed after an event was written, use the separately authorized `createPostgresLifecycle` interface. It coordinates hold changes and bounded tenant purges with a shared database lock, verifies each selected signed event and records the outcome. An application-side hold lookup before calling a global purge leaves a race and the purge itself ignores the lookup. Other stores require a deployment-specific coordinator. [Lifecycle operations](LIFECYCLE.md)
+For holds imposed after an event was written, use the separately authorized `createPostgresLifecycle` interface. It coordinates hold changes and bounded tenant purges with a shared database lock, verifies each selected signed event and records the outcome. An application-side hold lookup before calling a global purge leaves a race and the purge itself ignores the lookup. For the four other database engines, use [their lifecycle factories](TRANSACTIONAL_DATABASES.md#later-holds-and-archival). [Lifecycle operations](LIFECYCLE.md)
 
 Every SQL schema has unique event IDs and unique `(stream_id, sequence_number)` values. MongoDB's `_id` and initialized unique index enforce these constraints. A fresh logger instance writes a distinct stream; the adapter never implements a global read-last-then-append chain. `getLastIntegrity()` exists only for old consumers and is not used for chaining.
 
@@ -179,4 +181,6 @@ Without `AUDIT_INTEGRATION=1`, the suite reports skips; that is not successful d
 
 Raw adapter queries use caller-selected predicates. Use the tenant-bound facade for request handlers. Raw expiry honors creation-time holds only. For later PostgreSQL holds use the coordinated maintenance API and restrict raw deletion privileges. [Tenant facade](TRUSTED_CONTEXT.md) · [PostgreSQL health and migration](POSTGRESQL.md) · [Lifecycle](LIFECYCLE.md)
 
-Each database transport exposes `health()`. MySQL/MariaDB and SQL Server run a zero-row read of the expected columns and inspect unique index columns. MongoDB inspects its identity and unique stream index through the driver. PostgreSQL also reports table-level grants. A successful result applies to the inspected schema and connection. Disk durability, failover, read isolation, full type/constraint migrations and deployment ACLs need their own checks. Inject a bounded least-privilege client and use its driver timeouts. Pass an explicit trusted probe to the CLI when exposing a readiness check.
+Each database transport exposes `health()`. Use `readReady` or `writeReady` for role-specific checks, keeping the historical `ready` result for existing callers. For the four additional database engines, `purgeExpired(cutoff, {limit})` or `{batchSize}` explicitly bounds a direct expiry batch. Omission preserves unbounded direct expiry. SQL accepts 1–10000 and MongoDB 1–1000. Direct expiry bypasses later-imposed holds.
+
+Database readiness checks use metadata. MySQL/MariaDB and SQL Server check column privileges and, when readable, run a zero-row read of the expected columns and inspect unique index columns. MongoDB inspects its identity and unique stream index through the driver. PostgreSQL also reports table-level grants. A successful result applies to the inspected schema and connection. Disk durability, failover, read isolation, full type/constraint migrations and deployment ACLs need their own checks. Inject a bounded least-privilege client and use its driver timeouts. Pass an explicit trusted probe to the CLI when exposing a readiness check.

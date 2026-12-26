@@ -10,7 +10,13 @@ const schemas = new Map([
   ['postgres', api.buildPostgresSchema], ['mysql', api.buildMySqlSchema],
   ['mariadb', api.buildMariaDbSchema], ['mssql', api.buildMsSqlSchema], ['outbox',api.buildPostgresOutboxSchema], ['lifecycle',api.buildPostgresLifecycleSchema], ['policy',api.buildPostgresPolicySchema], ['worker',api.buildPostgresOutboxWorkerSchema]
 ]);
+for(const [engine,name] of Object.entries({mysql:'MySql',mariadb:'MariaDb',mssql:'MsSql'})) {
+  for(const [part,suffix] of Object.entries({outbox:'Outbox',worker:'OutboxWorker',policy:'Policy',lifecycle:'Lifecycle'})) {
+    schemas.set(engine+'-'+part,api['build'+name+suffix+'Schema']);
+  }
+}
 const usage = 'auditweaver init | doctor | coverage | verify <content> <manifest.json> <trust.cjs> | config check <trusted-config.cjs> | policy check <policy.json> | health <trusted-probe.cjs> | schema check <trusted-health-probe.cjs> | schema <postgres|mysql|mariadb|mssql|outbox|worker|lifecycle|policy>' +
+  '\n  schema <mysql|mariadb|mssql>-<outbox|worker|policy|lifecycle>' +
   '\n  schema migrate-outbox [--schema NAME] [--outbox-table NAME] [--progress-table NAME]' +
   '\n  schema migrate-lifecycle [--schema NAME] [--registry-table NAME] [--lock-timeout-ms MS]' +
   '\n  Migration commands print PostgreSQL v1 to v2 SQL only. Both accept --from-version 1.';

@@ -25,6 +25,8 @@ jobs:
       - run: npm pack --dry-run
   databases:
     runs-on: ubuntu-latest
+    env:
+      COMPOSE_FILE: compose.yaml:test/integration/compose.tls.yaml
     strategy:
       matrix:
         node: [22, 24, 26]
@@ -42,9 +44,22 @@ jobs:
           echo "::add-mask::$audit_test_password"
           echo "AUDIT_TEST_DB_PASSWORD=$audit_test_password" >> "$GITHUB_ENV"
       - run: docker compose up -d --wait --wait-timeout 240
-      - name: Run ordinary live fixtures on all five services
+      - name: Use the public CA of this disposable MySQL instance
         shell: bash
         run: |
+          docker compose exec -T mysql cat /run/aw-tls/ca.pem > "$RUNNER_TEMP/auditweaver-mysql-ca.pem"
+          openssl x509 -in "$RUNNER_TEMP/auditweaver-mysql-ca.pem" -noout
+          echo "AUDIT_MYSQL_CA_FILE=$RUNNER_TEMP/auditweaver-mysql-ca.pem" >> "$GITHUB_ENV"
+          echo "AUDIT_MYSQL_HOST=localhost" >> "$GITHUB_ENV"
+      - name: Require the MongoDB transaction fixture to be a writable replica set
+        run: >-
+          docker compose exec -T mongodb mongosh --quiet --port 12717 --eval
+          "const h = db.adminCommand({hello:1}); quit(h.setName === 'aw' && h.isWritablePrimary ? 0 : 1);"
+      - name: Run live fixtures including portable transactions and logical restore on all five services
+        shell: bash
+        run: |
+          test -f test/integration/portable-restore.test.js
+          test -f test/integration/portable-delivery.test.js
           fixtures=()
           for file in test/integration/*.test.js; do
             if [[ "$file" != "test/integration/permissions.test.js" ]]; then
@@ -89,6 +104,20 @@ jobs:
         run: node scripts/benchmark-capacity.js
         env:
           AUDIT_INTEGRATION: '1'
+      - name: Measure retained capacity, delivery and verification on four transactional engines
+        if: matrix.node == 22
+        run: node test/integration/portable-benchmark.js
+        env:
+          AUDIT_INTEGRATION: '1'
+          AUDIT_INTEGRATION_DATABASES: mysql,mariadb,mssql,mongodb
+      - name: Install a clean tarball and use only its public database APIs
+        if: matrix.node == 24
+        shell: bash
+        run: |
+          archive=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")
+          node test/integration/portable-consumer.cjs "$RUNNER_TEMP/$archive"
+        env:
+          AUDIT_INTEGRATION: '1'
       - name: Qualify synchronized standby promotion and checkpoint recovery
         if: matrix.node == 22
         run: node test/integration/failover/run.js
@@ -104,8 +133,28 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
-      - name: Qualify retained-engine least privileges and authenticated MongoDB
+      - name: Qualify SQL roles and authenticated MongoDB replica set permissions
         run: node test/integration/permissions/run.js
+
+  alternate-sql:
+    name: Alternate SQL qualification (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [mariadb, mssql]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Verify alternate server version, delivery, permissions, restore and capacity
+        run: node test/integration/portable-versions.js ${{ matrix.engine }}
 
   supply-chain:
     runs-on: ubuntu-latest
@@ -120,7 +169,7 @@ jobs:
       - run: node scripts/check-supply-chain.js
 
   release-evidence:
-    needs: [package, databases, database-permissions, supply-chain]
+    needs: [package, databases, database-permissions, alternate-sql, supply-chain]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1

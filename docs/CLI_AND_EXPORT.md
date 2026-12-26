@@ -9,6 +9,7 @@ Run `node bin/auditweaver.js --help` from the source checkout. An installed pack
 | `init` | Creates a reviewable CommonJS config factory in the current directory. Fails if the file exists. Supply a transport and secret from your application. |
 | `doctor` | Reports package and Node versions and checks the Node baseline. Storage connections and privileges require separate checks. |
 | `schema postgres` | Prints PostgreSQL DDL for migration review. The other SQL targets are `mysql`, `mariadb` and `mssql`. MongoDB uses its transport's explicit initialization method. |
+| `schema mysql-outbox` | For `mysql`, `mariadb` and `mssql`, append `-outbox`, `-worker`, `-policy` or `-lifecycle` to print the corresponding DDL. Review and apply [batches](SQL_OPERATIONS.md) separately. No connection is opened. For MongoDB use explicit [initialization](MONGODB_OPERATIONS.md). |
 | `coverage` | Lists the exact Prisma and MongoDB operations, read options, transaction behavior, bypasses and known blind spots. Inspect a running application’s coverage registry for observed route/model counts. |
 | `schema check ./probe.cjs` | Runs a trusted module exporting an async function that returns the selected transport’s `health()` result. Outputs readiness, recognized boolean flags and missing-column count. An incompatible schema exits with status 1. |
 

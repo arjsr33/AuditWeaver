@@ -41,6 +41,17 @@ try {
     const cjs = createRequire(import.meta.url)('auditweaver');
     for (const name of ['runAuditWorker','summarizeQuarantine','computeAuditPseudonym','createPostgresOutbox','createPostgresOutboxWorker','createPostgresLifecycle','createPostgresPolicyHistory',
       'registerFastifyAudit','createNestAuditInterceptor','createPrismaAuditExtension','observeMongoCollection','prepareSelectedChanges','projectAuditError','createCoverageRegistry']) assert.equal(typeof cjs[name],'function');
+    for (const engine of ['MySql','MariaDb','MsSql','MongoDb']) {
+      for (const suffix of ['Outbox','PolicyHistory','TransactionSigner','OutboxWorker','Lifecycle']) {
+        assert.equal(typeof cjs['create'+engine+suffix],'function');
+      }
+      for (const label of ['check'+engine+'Readiness','verify'+engine+'Snapshot','createPolicyBound'+engine+'Outbox',
+        'create'+engine+'OutboxPolicyResolver','validate'+engine+'AuditConfig','capture'+engine+'ContinuityReference',
+        'compare'+engine+'ContinuityReferences']) assert.equal(typeof esm[label],'function');
+      if (engine!=='MongoDb') for (const part of ['Outbox','OutboxWorker','Policy','Lifecycle']) {
+        assert.match(esm['build'+engine+part+'Schema'](),/CREATE TABLE/);
+      }
+    }
     assert.deepEqual(Object.keys(esm).filter(k => k !== 'default').sort(), Object.keys(cjs).sort());
     for (const api of [cjs, esm]) {
       const key = randomBytes(32);

@@ -44,6 +44,15 @@ function restore(rows) {
   return registry;
 }
 
+function validatedPolicy({revisionId,expectedRevision,reasonCode,policy}) {
+      ref(reasonCode);
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= 256 ||
+        typeof revisionId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(revisionId)) throw new TypeError('Invalid policy revision');
+      const validated = createPolicyRegistry().register(policy);
+      const normalized = JSON.stringify({id:validated.id,version:validated.version,rules:validated.rules});
+      return {validated,normalized};
+}
+
 function timeoutLimit(value) {
   if (!Number.isSafeInteger(value) || value < 1 || value > 86400000) throw new TypeError('Policy history timeouts require bounded positive integers');
   return value;
@@ -89,11 +98,7 @@ function createPostgresPolicyHistory(options = {}) {
   return Object.freeze({
     async activate({revisionId,expectedRevision,reasonCode,policy}, credentials) {
       const actor = await identity('activate',credentials);
-      ref(reasonCode);
-      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= 256 ||
-        typeof revisionId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(revisionId)) throw new TypeError('Invalid policy revision');
-      const validated = createPolicyRegistry().register(policy);
-      const normalized = JSON.stringify({id:validated.id,version:validated.version,rules:validated.rules});
+      const {validated,normalized}=validatedPolicy({revisionId,expectedRevision,reasonCode,policy});
       return use(async client => {
         let begun = false, commitSent = false;
         try {
@@ -171,4 +176,4 @@ function createPostgresPolicyHistory(options = {}) {
     }
   });
 }
-module.exports = {buildPostgresPolicySchema,createPostgresPolicyHistory};
+module.exports = {restore,ref,validatedPolicy,buildPostgresPolicySchema,createPostgresPolicyHistory};

@@ -147,7 +147,7 @@ test('SQL Server: typed values, JSON precision, isolation, pagination, duplicate
 
 test('MongoDB: majority writes, envelope precision, isolation, pagination, duplicates and holds', options('mongodb'), async () => {
   const { MongoClient } = require('mongodb');
-  const client = await new MongoClient(`mongodb://127.0.0.1:${Number(process.env.AUDIT_MONGODB_PORT || 12717)}`, { serverSelectionTimeoutMS: 10000 }).connect();
+  const client = await new MongoClient(`mongodb://127.0.0.1:${Number(process.env.AUDIT_MONGODB_PORT || 12717)}`, { directConnection:true, serverSelectionTimeoutMS: 10000 }).connect();
   const collection = client.db('auditweaver_test').collection(tableName());
   try {
     const transport = new MongoDbAuditTransport({ collection });

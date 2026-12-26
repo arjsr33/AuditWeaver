@@ -12,7 +12,7 @@ Node.js 22+ · CommonJS and ESM · TypeScript declarations · MIT
 - PostgreSQL, MySQL, MariaDB, Microsoft SQL Server, MongoDB and in-memory transports; custom adapters need only `append(event)`.
 - Authenticated tenant scope, policy-based field projection, keyed pseudonyms and signed policy references. [Policy configuration](docs/POLICY.md)
 - HMAC-SHA-256 event integrity, sequential streams, verification and external checkpoints.
-- PostgreSQL transaction capture, a same-database delivery worker, coordinated holds and bounded verified exports. [Delivery](docs/OUTBOX_WORKER.md) · [Lifecycle](docs/LIFECYCLE.md) · [Exports](docs/CLI_AND_EXPORT.md)
+- [Same-database transaction capture](docs/TRANSACTIONAL_DATABASES.md) on PostgreSQL, MySQL, MariaDB, SQL Server and MongoDB replica sets, a same-database delivery worker, coordinated holds and bounded verified exports. [Delivery](docs/OUTBOX_WORKER.md) · [Lifecycle](docs/LIFECYCLE.md) · [Exports](docs/CLI_AND_EXPORT.md)
 - Node.js 22+, JavaScript/CommonJS/ESM, TypeScript declarations, zero mandatory runtime dependencies and no installation scripts.
 
 ## Documentation
@@ -30,7 +30,7 @@ Start with the [developer guide](https://github.com/arjsr33/AuditWeaver/blob/mai
 
 | npm version | Notes dated (UTC) | What changed | Upgrade guidance |
 | --- | --- | --- | --- |
-| [0.1.2](https://www.npmjs.com/package/auditweaver/v/0.1.2) | 2026-12-26 | Optional value scrubbing, supervised outbox polling, quarantine counts and signed evidence access records. | Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly. |
+| [0.1.2](https://www.npmjs.com/package/auditweaver/v/0.1.2) | 2026-12-26 | Optional value scrubbing, supervised delivery, signed evidence access and four more transactional backends. | Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly. |
 | [0.1.1](https://www.npmjs.com/package/auditweaver/v/0.1.1) | 2026-12-26 | Pseudonym lookup, offline PostgreSQL migration commands and automated release checks. | No schema, grant or key changes from 0.1.0. Keep existing worker settings and historical keys. |
 | [0.1.0](https://www.npmjs.com/package/auditweaver/v/0.1.0) | 2026-12-26 | Registered events, role-aware readiness, worker recovery and stricter validation. | Review the steps below before moving from 0.0.x. |
 | [0.0.3](https://www.npmjs.com/package/auditweaver/v/0.0.3) | 2026-12-21 | Development dependency updates. | Same runtime API as 0.0.2. |
@@ -52,7 +52,7 @@ Within `0.1.x`, updates preserve supported behavior. A breaking change before 1.
 
 Existing 0.1.x installations keep their database schemas, roles, keys and configuration. [Compute an actor or subject lookup](docs/API_GUIDE.md#look-up-a-pseudonym) using the original privacy settings. The [migration preview commands](docs/CLI_AND_EXPORT.md#preview-postgresql-migrations) are for older v1 schemas only.
 
-All 0.1.2 additions are opt-in. See [value scrubbing](docs/API_GUIDE.md#optional-value-scrubbing), [supervised polling and quarantine summaries](docs/OUTBOX_WORKER.md#supervised-polling) and [signed evidence access](docs/API_GUIDE.md#evidence-access-auditing). Existing deployments can upgrade first and enable each feature separately.
+Existing installations need no additional objects or privileges. [New transactional backends](docs/TRANSACTIONAL_DATABASES.md) require explicit setup. See [value scrubbing](docs/API_GUIDE.md#optional-value-scrubbing), [supervised polling and quarantine summaries](docs/OUTBOX_WORKER.md#supervised-polling) and [signed evidence access](docs/API_GUIDE.md#evidence-access-auditing). Existing deployments can upgrade first and enable each feature separately.
 
 ## Install
 
@@ -109,7 +109,7 @@ ESM: `import { createAuditLogger, MySqlAuditTransport } from 'auditweaver'`. Sig
 
 For a working backend example, start with the [Express and PostgreSQL integration guide](docs/APPLICATION_INTEGRATION.md). It follows a document approval from a verified session through a tenant-scoped update, durable audit capture and an authorized history endpoint.
 
-Use framework hooks for HTTP outcomes. Use the PostgreSQL outbox when a business change must commit together with its audit intent. For other business databases, explicitly choose the failure behavior of a direct audit append. The [integration matrix](docs/INTEGRATIONS.md) lists the supported framework and source-observation paths.
+Use framework hooks for HTTP outcomes. Use the [outbox for the business database](docs/TRANSACTIONAL_DATABASES.md) when a change must commit together with its audit intent. For a separate destination, explicitly choose how to handle partial failure. The [integration matrix](docs/INTEGRATIONS.md) lists the supported framework and source-observation paths.
 
 ## Database support
 
@@ -180,7 +180,7 @@ Every logger instance creates a new stream. Writes within it are serialized; pro
 const { deletedCount } = await audit.purgeExpired(new Date());
 ```
 
-Purging deletes expired records (`retainUntil <= cutoff`) except those with `legalHold: true`. It is never scheduled automatically. Use the separate PostgreSQL lifecycle API for later holds and its coordinated purge. Restrict the raw purge shown above to deployments using creation-time holds only. Built-in durations are operational examples, not universal legal rules. See [compliance mappings and official sources](docs/COMPLIANCE.md).
+Purging deletes expired records (`retainUntil <= cutoff`) except those with `legalHold: true`. It is never scheduled automatically. Use the [authorized lifecycle API for your engine](docs/TRANSACTIONAL_DATABASES.md#later-holds-and-archival) for later holds and coordinated purge. Restrict the raw purge shown above to deployments using creation-time holds only. Built-in durations are operational examples, not universal legal rules. See [compliance mappings and official sources](docs/COMPLIANCE.md).
 
 ## Privacy requests and reports
 

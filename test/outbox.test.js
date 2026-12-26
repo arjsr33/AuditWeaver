@@ -57,7 +57,8 @@ function fakePool() {
           const conflict = rows.has(delivery_id) || (is_primary && [...rows.values()].some((row) => row.transaction_id === transaction_id && row.is_primary));
           if (conflict) return { rowCount: 0, rows: [] };
           rows.set(delivery_id, { delivery_id, transaction_id, is_primary, content_hash, intent_json });
-          return { rowCount: 1, rows: [{ delivery_id, queued_id: delivery_id }] };
+          return { rowCount: 1, rows: [{ delivery_id, queued_id: delivery_id, stored_events:String(rows.size),
+            stored_bytes:String([...rows.values()].reduce((sum,row)=>sum+Buffer.byteLength(row.intent_json),0)) }] };
         }
         if (statement.startsWith('SELECT')) {
           const visible = rows ?? state.rows;

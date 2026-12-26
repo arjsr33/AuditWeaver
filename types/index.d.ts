@@ -348,13 +348,21 @@ export class PostgresAuditTransport implements StorageAdapter {
 export function buildPostgresSchema(tableName?: string, schemaName?: string): string;
 export type StorageHealth = {readonly ready:boolean;readonly schemaReadable:boolean;readonly identityKeys?:boolean};
 export interface SqlExecuteOptions { execute: (statement: string, values: any[]) => Promise<any>; tableName?: string; }
+export interface DatabaseTimeouts {statementTimeoutMs?:number;lockTimeoutMs?:number}
+export type MySqlNamespace = {databaseName?:string;schemaName?:never}|{schemaName?:string;databaseName?:never};
+export type MySqlConnection = DatabaseTimeouts & MySqlNamespace & {pool:{getConnection():Promise<any>}};
+export type MySqlDirectOptions = (SqlExecuteOptions & MySqlNamespace & {pool?:never;statementTimeoutMs?:never;lockTimeoutMs?:never}) |
+  (MySqlConnection & {tableName?:string;execute?:never});
+export type PurgeBatch = {limit?:number;batchSize?:never}|{batchSize?:number;limit?:never};
+export type DatabaseStorageHealth = StorageHealth & Readonly<{reachable:boolean;tablePresent:boolean;identityKeys:boolean;
+  missingColumns:readonly string[];readReady:boolean;writeReady:boolean;readable:boolean;writable:boolean}>;
 export class MySqlAuditTransport implements StorageAdapter {
-  health():Promise<StorageHealth>;
+  health():Promise<DatabaseStorageHealth>;
   readonly adapterMetadata: StorageMetadata;
-  constructor(options: SqlExecuteOptions);
+  constructor(options: MySqlDirectOptions);
   append(event: AuditEvent): Promise<void>;
   query(filters?: QueryFilters): Promise<AuditEvent[]>;
-  purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
+  purgeExpired(referenceDate?: Date | string, options?:PurgeBatch): Promise<{ deletedCount: number }>;
   getLastIntegrity(): Promise<string | null>;
 }
 export class MariaDbAuditTransport extends MySqlAuditTransport {}
@@ -362,12 +370,12 @@ export class MariaDbAuditTransport extends MySqlAuditTransport {}
 export interface MsSqlPoolLike { request(): { input(name: string, type: any, value: any): any; query(statement: string): Promise<any> }; }
 export interface MsSqlTypesLike { NVarChar(length?: number): any; DateTime2(scale?: number): any; MAX: number; BigInt: any; Int: any; Bit: any; }
 export class MsSqlAuditTransport implements StorageAdapter {
-  health():Promise<StorageHealth>;
+  health():Promise<DatabaseStorageHealth>;
   readonly adapterMetadata: StorageMetadata;
-  constructor(options: { pool: MsSqlPoolLike; sql: MsSqlTypesLike; tableName?: string; schemaName?: string });
+  constructor(options: DatabaseTimeouts & { pool: MsSqlPoolLike; sql: MsSqlTypesLike; tableName?: string; schemaName?: string });
   append(event: AuditEvent): Promise<void>;
   query(filters?: QueryFilters): Promise<AuditEvent[]>;
-  purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
+  purgeExpired(referenceDate?: Date | string, options?:PurgeBatch): Promise<{ deletedCount: number }>;
   getLastIntegrity(): Promise<string | null>;
 }
 export interface MongoCollectionLike {
@@ -377,17 +385,17 @@ export interface MongoCollectionLike {
   createIndex?(keys: any, options?: any): Promise<any>;
 }
 export class MongoDbAuditTransport implements StorageAdapter {
-  health():Promise<StorageHealth>;
+  health():Promise<DatabaseStorageHealth>;
   readonly adapterMetadata: StorageMetadata;
-  constructor(options: { collection: MongoCollectionLike });
+  constructor(options: DatabaseTimeouts & { collection: MongoCollectionLike });
   initialize(): Promise<void>;
   append(event: AuditEvent): Promise<void>;
   query(filters?: QueryFilters): Promise<AuditEvent[]>;
-  purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
+  purgeExpired(referenceDate?: Date | string, options?:PurgeBatch): Promise<{ deletedCount: number }>;
   getLastIntegrity(): Promise<string | null>;
 }
-export function buildMySqlSchema(tableName?: string): string;
-export function buildMariaDbSchema(tableName?: string): string;
+export function buildMySqlSchema(tableName?: string | (MySqlNamespace & {tableName?:string}), databaseName?:string): string;
+export function buildMariaDbSchema(tableName?: string | (MySqlNamespace & {tableName?:string}), databaseName?:string): string;
 export function buildMsSqlSchema(tableName?: string, schemaName?: string): string;
 export interface ExpressRequestLike {
   method: string; id?: string | number; ip?: string; headers?: Record<string, string | string[] | undefined>;
@@ -654,5 +662,144 @@ export function validatePostgresAuditConfig<Auth=unknown,Recovery=unknown>(input
   capture?:PostgresOutboxOptions;policyCapture?:Parameters<typeof createPolicyBoundPostgresOutbox<Auth,boolean>>[0];
   worker?:Parameters<typeof createPostgresOutboxWorker<Recovery>>[0];signer?:Parameters<typeof createPostgresTransactionSigner>[0]
 }):Readonly<{transport:boolean;capture:boolean;policyBound:boolean;worker:boolean;signer:boolean}>;
+
+
+export type MsSqlConnection = DatabaseTimeouts & {pool:MsSqlPoolLike & {transaction():any};
+  sql:MsSqlTypesLike & {ISOLATION_LEVEL:object};schemaName?:string};
+export type MongoDbConnection = DatabaseTimeouts & {client:{db(name:string):any;startSession():any};databaseName:string};
+export type MySqlTransaction = {query:Function;execute:Function;beginTransaction:Function;getConnection?:never};
+export type MsSqlTransaction = {begin:Function;request:Function;commit:Function;rollback:Function};
+export type MongoDbTransaction = {inTransaction():boolean;abortTransaction():Promise<void>};
+export interface DatabaseTables extends OutboxProtection {auditTableName?:string;policyTableName?:string;registryTable?:string}
+export type DatabaseReadiness = Readonly<{reachable:boolean;ready:boolean;readReady:boolean;writeReady:boolean;captureReady:boolean;workerReady:boolean}>;
+type Initialized = {initialize():Promise<void>};
+type BusinessFields = Record<string,string|number|boolean|null>;
+export type MongoDbBusinessOperation = {collection:string} & (
+  {operation:'insertOne';document:BusinessFields & {_id:string|number}} |
+  {operation:'updateOne';filter:BusinessFields;update:BusinessFields} |
+  {operation:'findOne'|'deleteOne';filter:BusinessFields});
+export type DatabaseOutboxHandle<Mongo extends boolean> = Pick<OutboxHandle,'capture'> & {
+  query(...args:Mongo extends true?[command:MongoDbBusinessOperation]:[statement:string,values?:JsonInput[]]):
+    Promise<{rows:any[];rowCount:number}>
+};
+export type DatabaseOutbox<Tx,Single extends boolean,Mongo extends boolean> =
+  Pick<PostgresOutbox<Single>,'health'|'reconcile'|'reconcileAfter'> & {
+  captureInTransaction(tx:Tx,input:OutboxTransaction<Single>,additional?:readonly OutboxIntent[]):
+    ReturnType<PostgresOutbox<Single>['captureInTransaction']>;
+  transaction<T>(input:OutboxTransaction<Single>,work:(handle:DatabaseOutboxHandle<Mongo>)=>T|Promise<T>,options?:{signal?:HostAbortSignal}):
+    Promise<{status:'committed';transactionId:string;receipts:readonly OutboxReceipt[];value:T}|
+      {status:'already_committed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
+  transactionAfter<T=undefined>(input:DeferredTransaction<Single>,work:(handle:DatabaseOutboxHandle<Mongo>)=>
+    {outcome:DeferredOutcome;value?:T}|Promise<{outcome:DeferredOutcome;value?:T}>,options?:{signal?:HostAbortSignal}):
+    Promise<{status:'committed';transactionId:string;receipts:readonly OutboxReceipt[];value:T|undefined}|
+      {status:'already_committed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
+};
+type ShareOptions<T> = Omit<T,'pool'|'schemaName'>;
+type CaptureOptions<S extends boolean> = ShareOptions<PostgresOutboxOptions<S>>;
+type Binding<A> = {policyHistory:OutboxPolicyHistory<A>;policyCredentials:A;policyRevision:PolicyRevision};
+type SignerOptions<S extends boolean> = ShareOptions<Parameters<typeof createPostgresTransactionSigner<S>>[0]>;
+type PolicyOptions<A> = ShareOptions<Parameters<typeof createPostgresPolicyHistory<A>>[0]>;
+type WorkerOptions<A> = ShareOptions<Parameters<typeof createPostgresOutboxWorker<A>>[0]>;
+type SnapshotOptions = ShareOptions<Parameters<typeof verifyPostgresSnapshot>[0]>;
+type ContinuityOptions = DatabaseTables & Omit<SnapshotOptions,'tableName'>;
+export interface DatabaseContinuityReference {
+  readonly version:1;readonly engine:'mysql'|'mariadb'|'mssql'|'mongodb';readonly valid:true;
+  readonly checked:number;readonly streams:number;readonly sha256:string;
+  readonly tables:Readonly<Record<'audit'|'outbox'|'queue'|'progress'|'stream'|'policy'|'lifecycle',Readonly<{count:number;sha256:string}>>>;
+}
+type ContinuityResult = DatabaseContinuityReference|Readonly<{valid:false;checked:number;reason:string}>;
+type CompareContinuity = (before:DatabaseContinuityReference,after:DatabaseContinuityReference)=>
+  Readonly<{match:boolean;changed:readonly string[]}>;
+type TenantScope<S extends boolean> = S extends true?{scopeKind:'single_tenant';tenantId:null}:{scopeKind:'tenant';tenantId:string};
+type ScopeAction<S extends boolean> = ({action:'hold'|'release'|'purge'|'read_run'} & TenantScope<S>)|
+  {scopeKind:'outbox';tenantId:null;action:'compact_outbox'|'read_compaction_run';includeLegacyUnaged?:true};
+type LifecycleConfig<A,S extends boolean> = {tableName?:string;registryTable?:string;singleTenant?:S;protectOutbox?:OutboxProtection;
+  authorize:(scope:Readonly<ScopeAction<S>>,credentials:A)=>boolean|Promise<boolean>;verify:(event:AuditEvent)=>boolean;maxEventBytes?:number};
+type HoldOf<S extends boolean> = S extends true?SingleTenantLifecycleHold:LifecycleHold;
+type RunRecords = Promise<readonly {readonly kind:'run_started'|'run_failed'|'run_succeeded';readonly evidence:Readonly<JsonObject>}[]>;
+export interface DatabaseLifecycle<A,S extends boolean> {
+  placeHold(input:HoldOf<S>,credentials:A):Promise<Readonly<HoldOf<S> & TenantScope<S> & {kind:'hold';target:string}>>;
+  releaseHold(input:HoldOf<S>,credentials:A):Promise<Readonly<HoldOf<S> & TenantScope<S> & {kind:'release';target:string}>>;
+  purge(input:S extends true?SingleTenantLifecyclePurge:LifecyclePurge,credentials:A):Promise<LifecycleReport<S extends true?null:string>>;
+  getRun(input:S extends true?{runId:string}:{tenantId:string;runId:string},credentials:A):RunRecords;
+  compactOutbox(input:LifecycleOutboxCompaction,credentials:A):Promise<LifecycleCompactionReport>;
+  getCompactionRun(input:{runId:string},credentials:A):RunRecords;
+}
+type Configuration<C,T,A,R> = {transport?:T;worker?:C & WorkerOptions<R>;signer?:C & SignerOptions<boolean>;
+  policyHistory?:C & PolicyOptions<A>;lifecycle?:C & LifecycleConfig<A,boolean>} & (
+  {capture?:C & CaptureOptions<boolean>;policyCapture?:never}|{capture?:never;policyCapture:C & CaptureOptions<boolean> & Binding<A>});
+type ConfigurationResult = ReturnType<typeof validatePostgresAuditConfig> & Readonly<{policyHistory:boolean;lifecycle:boolean}>;
+
+export function buildMySqlOutboxSchema(options?:MySqlNamespace & {outboxTableName?:string}):string;
+export function buildMySqlOutboxWorkerSchema(options?:MySqlNamespace & {progressTableName?:string;streamTableName?:string}):string;
+export function buildMySqlPolicySchema(options?:MySqlNamespace & {policyTableName?:string}):string;
+export function buildMySqlLifecycleSchema(options?:MySqlNamespace & {registryTable?:string}):string;
+export function createMySqlOutbox<S extends boolean=false>(options:MySqlConnection & CaptureOptions<S>):DatabaseOutbox<MySqlTransaction,S,false>;
+export function createPolicyBoundMySqlOutbox<A,S extends boolean=false>(options:MySqlConnection & CaptureOptions<S> & Binding<A>):DatabaseOutbox<MySqlTransaction,S,false>;
+export function createMySqlPolicyHistory<A>(options:MySqlConnection & PolicyOptions<A>):ReturnType<typeof createPostgresPolicyHistory<A>>;
+export const createMySqlOutboxPolicyResolver:typeof createPostgresOutboxPolicyResolver;
+export function createMySqlOutboxWorker<A=unknown>(options:MySqlConnection & WorkerOptions<A>):ReturnType<typeof createPostgresOutboxWorker<A>>;
+export function createMySqlTransactionSigner<S extends boolean>(options:MySqlConnection & SignerOptions<S>):{
+  append(tx:MySqlTransaction,input:OutboxTransaction<S>,additional?:readonly OutboxIntent[]):ReturnType<ReturnType<typeof createPostgresTransactionSigner<S>>['append']>
+};
+export function createMySqlLifecycle<A,S extends boolean=false>(options:MySqlConnection & LifecycleConfig<A,S>):DatabaseLifecycle<A,S>;
+export function checkMySqlReadiness(options:MySqlConnection & DatabaseTables):Promise<DatabaseReadiness>;
+export function verifyMySqlSnapshot(options:MySqlConnection & SnapshotOptions):ReturnType<typeof verifyPostgresSnapshot>;
+export function captureMySqlContinuityReference(options:MySqlConnection & ContinuityOptions):Promise<ContinuityResult>;
+export const compareMySqlContinuityReferences:CompareContinuity;
+export function validateMySqlAuditConfig<A=unknown,R=unknown>(input:Configuration<MySqlConnection,ConstructorParameters<typeof MySqlAuditTransport>[0],A,R>):ConfigurationResult;
+
+export function buildMariaDbOutboxSchema(options?:MySqlNamespace & {outboxTableName?:string}):string;
+export function buildMariaDbOutboxWorkerSchema(options?:MySqlNamespace & {progressTableName?:string;streamTableName?:string}):string;
+export function buildMariaDbPolicySchema(options?:MySqlNamespace & {policyTableName?:string}):string;
+export function buildMariaDbLifecycleSchema(options?:MySqlNamespace & {registryTable?:string}):string;
+export function createMariaDbOutbox<S extends boolean=false>(options:MySqlConnection & CaptureOptions<S>):DatabaseOutbox<MySqlTransaction,S,false>;
+export function createPolicyBoundMariaDbOutbox<A,S extends boolean=false>(options:MySqlConnection & CaptureOptions<S> & Binding<A>):DatabaseOutbox<MySqlTransaction,S,false>;
+export function createMariaDbPolicyHistory<A>(options:MySqlConnection & PolicyOptions<A>):ReturnType<typeof createPostgresPolicyHistory<A>>;
+export const createMariaDbOutboxPolicyResolver:typeof createPostgresOutboxPolicyResolver;
+export function createMariaDbOutboxWorker<A=unknown>(options:MySqlConnection & WorkerOptions<A>):ReturnType<typeof createPostgresOutboxWorker<A>>;
+export function createMariaDbTransactionSigner<S extends boolean>(options:MySqlConnection & SignerOptions<S>):{
+  append(tx:MySqlTransaction,input:OutboxTransaction<S>,additional?:readonly OutboxIntent[]):ReturnType<ReturnType<typeof createPostgresTransactionSigner<S>>['append']>
+};
+export function createMariaDbLifecycle<A,S extends boolean=false>(options:MySqlConnection & LifecycleConfig<A,S>):DatabaseLifecycle<A,S>;
+export function checkMariaDbReadiness(options:MySqlConnection & DatabaseTables):Promise<DatabaseReadiness>;
+export function verifyMariaDbSnapshot(options:MySqlConnection & SnapshotOptions):ReturnType<typeof verifyPostgresSnapshot>;
+export function captureMariaDbContinuityReference(options:MySqlConnection & ContinuityOptions):Promise<ContinuityResult>;
+export const compareMariaDbContinuityReferences:CompareContinuity;
+export function validateMariaDbAuditConfig<A=unknown,R=unknown>(input:Configuration<MySqlConnection,ConstructorParameters<typeof MariaDbAuditTransport>[0],A,R>):ConfigurationResult;
+
+export function buildMsSqlOutboxSchema(options?:{schemaName?:string} & {outboxTableName?:string}):string;
+export function buildMsSqlOutboxWorkerSchema(options?:{schemaName?:string} & {progressTableName?:string;streamTableName?:string}):string;
+export function buildMsSqlPolicySchema(options?:{schemaName?:string} & {policyTableName?:string}):string;
+export function buildMsSqlLifecycleSchema(options?:{schemaName?:string} & {registryTable?:string}):string;
+export function createMsSqlOutbox<S extends boolean=false>(options:MsSqlConnection & CaptureOptions<S>):DatabaseOutbox<MsSqlTransaction,S,false>;
+export function createPolicyBoundMsSqlOutbox<A,S extends boolean=false>(options:MsSqlConnection & CaptureOptions<S> & Binding<A>):DatabaseOutbox<MsSqlTransaction,S,false>;
+export function createMsSqlPolicyHistory<A>(options:MsSqlConnection & PolicyOptions<A>):ReturnType<typeof createPostgresPolicyHistory<A>>;
+export const createMsSqlOutboxPolicyResolver:typeof createPostgresOutboxPolicyResolver;
+export function createMsSqlOutboxWorker<A=unknown>(options:MsSqlConnection & WorkerOptions<A>):ReturnType<typeof createPostgresOutboxWorker<A>>;
+export function createMsSqlTransactionSigner<S extends boolean>(options:MsSqlConnection & SignerOptions<S>):{
+  append(tx:MsSqlTransaction,input:OutboxTransaction<S>,additional?:readonly OutboxIntent[]):ReturnType<ReturnType<typeof createPostgresTransactionSigner<S>>['append']>
+};
+export function createMsSqlLifecycle<A,S extends boolean=false>(options:MsSqlConnection & LifecycleConfig<A,S>):DatabaseLifecycle<A,S>;
+export function checkMsSqlReadiness(options:MsSqlConnection & DatabaseTables):Promise<DatabaseReadiness>;
+export function verifyMsSqlSnapshot(options:MsSqlConnection & SnapshotOptions):ReturnType<typeof verifyPostgresSnapshot>;
+export function captureMsSqlContinuityReference(options:MsSqlConnection & ContinuityOptions):Promise<ContinuityResult>;
+export const compareMsSqlContinuityReferences:CompareContinuity;
+export function validateMsSqlAuditConfig<A=unknown,R=unknown>(input:Configuration<MsSqlConnection,ConstructorParameters<typeof MsSqlAuditTransport>[0],A,R>):ConfigurationResult;
+
+export function createMongoDbOutbox<S extends boolean=false>(options:MongoDbConnection & CaptureOptions<S>):DatabaseOutbox<MongoDbTransaction,S,true> & Initialized;
+export function createPolicyBoundMongoDbOutbox<A,S extends boolean=false>(options:MongoDbConnection & CaptureOptions<S> & Binding<A>):DatabaseOutbox<MongoDbTransaction,S,true> & Initialized;
+export function createMongoDbPolicyHistory<A>(options:MongoDbConnection & PolicyOptions<A>):ReturnType<typeof createPostgresPolicyHistory<A>> & Initialized;
+export const createMongoDbOutboxPolicyResolver:typeof createPostgresOutboxPolicyResolver;
+export function createMongoDbOutboxWorker<A=unknown>(options:MongoDbConnection & WorkerOptions<A>):ReturnType<typeof createPostgresOutboxWorker<A>> & Initialized;
+export function createMongoDbTransactionSigner<S extends boolean>(options:MongoDbConnection & SignerOptions<S>):{
+  append(tx:MongoDbTransaction,input:OutboxTransaction<S>,additional?:readonly OutboxIntent[]):ReturnType<ReturnType<typeof createPostgresTransactionSigner<S>>['append']>
+};
+export function createMongoDbLifecycle<A,S extends boolean=false>(options:MongoDbConnection & LifecycleConfig<A,S>):DatabaseLifecycle<A,S> & Initialized;
+export function checkMongoDbReadiness(options:MongoDbConnection & DatabaseTables):Promise<DatabaseReadiness>;
+export function verifyMongoDbSnapshot(options:MongoDbConnection & SnapshotOptions):ReturnType<typeof verifyPostgresSnapshot>;
+export function captureMongoDbContinuityReference(options:MongoDbConnection & ContinuityOptions):Promise<ContinuityResult>;
+export const compareMongoDbContinuityReferences:CompareContinuity;
+export function validateMongoDbAuditConfig<A=unknown,R=unknown>(input:Configuration<MongoDbConnection,ConstructorParameters<typeof MongoDbAuditTransport>[0],A,R>):ConfigurationResult;
 
 export {};

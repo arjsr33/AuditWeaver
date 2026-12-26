@@ -1,5 +1,7 @@
 # Transactional audit capabilities
 
+For MySQL, MariaDB, SQL Server and MongoDB, see the [transaction and recovery guide](TRANSACTIONAL_DATABASES.md), [SQL grants and isolation](SQL_OPERATIONS.md), [MongoDB setup](MONGODB_OPERATIONS.md) and [worker operations](PORTABLE_WORKER.md).
+
 ## Baseline and compatibility
 
 The 0.0.2 and 0.0.3 registry archives have identical runtime source. The development copy also matched before this change. In each copy an independent input probe rejected eventType, classification, resourceType, subjectId, compliance, consumerRequest and retention. The worker accepted jurisdictions, retentionSchedule and retentionDayz. Fixed fields are intentional data minimization. Accepting unused settings is a configuration defect.

@@ -30,6 +30,7 @@ const { verifyEvent, verifyChain, createCheckpoint } = require('./integrity');
 const { ADAPTER_CONTRACT_VERSION, validateAdapterMetadata, inspectAdapter } = require('./contracts');
 const { computeAuditPseudonym } = require('./pseudonym');
 module.exports = {
+  ...require('./portable'),
   computeAuditPseudonym,
   createPostgresTransactionSigner,
   checkPostgresReadiness, buildPostgresOutboxMigration,

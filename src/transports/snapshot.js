@@ -85,4 +85,4 @@ async function verifyPostgresSnapshot(input) {
   }
 }
 
-module.exports={verifyPostgresSnapshot};
+module.exports={consistent,verifyPostgresSnapshot};

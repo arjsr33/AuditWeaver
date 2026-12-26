@@ -1,5 +1,7 @@
 # PostgreSQL lifecycle maintenance primitive
 
+For MySQL, MariaDB, SQL Server and MongoDB, see the [transaction and recovery guide](TRANSACTIONAL_DATABASES.md), [SQL grants and isolation](SQL_OPERATIONS.md), [MongoDB setup](MONGODB_OPERATIONS.md) and [worker operations](PORTABLE_WORKER.md).
+
 See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md). Use `protectOutbox: {}` to exclude retained delivery identities and active worker heads from managed purge, `compactOutbox(...)` to retire delivered outbox/progress rows past their replay window, and `singleTenant: true` for single-tenant deployments without `tenant_id`.
 
 The lifecycle API provides separately authorized, bounded PostgreSQL purge jobs and later-imposed tenant-wide or event-scoped holds. It preserves signed historical events and adds append-only hold, release and run records in a separate ledger. The host application supplies its approved retention rules and archive storage.

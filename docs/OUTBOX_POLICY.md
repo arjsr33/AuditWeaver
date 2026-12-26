@@ -1,5 +1,7 @@
 # Policy-bound PostgreSQL outbox capture
 
+For MySQL, MariaDB, SQL Server and MongoDB, see the [transaction and recovery guide](TRANSACTIONAL_DATABASES.md), [SQL grants and isolation](SQL_OPERATIONS.md), [MongoDB setup](MONGODB_OPERATIONS.md) and [worker operations](PORTABLE_WORKER.md).
+
 See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
 
 The policy-bound wrapper admits minimal outbox facts against an explicitly selected immutable PostgreSQL policy revision before persisting each intent. With `transaction` the primary is checked before application SQL. With `transactionAfter` final admission follows SQL and failure rolls back the owner transaction. For external capture the application must roll back on failure. It binds that revision and its deterministic capture decision to every intent. The worker later resolves the captured historical revision, even if another policy has since become active. This closes a narrow capture-policy gap; it does not add arbitrary business payload capture.

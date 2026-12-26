@@ -31,7 +31,7 @@ test('Concurrent Prisma/PostgreSQL and native MongoDB sources share one verified
   const pool = new Pool({ host: '127.0.0.1', port: postgresPort, user: 'postgres', password, database: 'auditweaver_test', max: 6 });
   const url = `postgresql://postgres:${encodeURIComponent(password)}@127.0.0.1:${postgresPort}/auditweaver_test?schema=${businessSchema}`;
   const original = new PrismaClient({ datasources: { db: { url } } });
-  const mongo = new MongoClient(`mongodb://127.0.0.1:${Number(process.env.AUDIT_MONGODB_PORT || 12717)}`, { serverSelectionTimeoutMS: 10000 });
+  const mongo = new MongoClient(`mongodb://127.0.0.1:${Number(process.env.AUDIT_MONGODB_PORT || 12717)}`, { directConnection:true, serverSelectionTimeoutMS: 10000 });
   const key = crypto.randomBytes(32);
   const context = createAuditContext();
   const loggers = [];

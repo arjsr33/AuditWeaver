@@ -225,7 +225,7 @@ test('mssql: authenticated SQL logins, idempotent schema, least privileges and t
 test('mongodb: authenticated SCRAM roles, idempotent indexes, denied mutations and tenant-bound leakage rejection', options('mongodb'), async () => {
   const { MongoClient } = require('mongodb');
   const database = `permissions_${suffix()}`;
-  const url = `mongodb://127.0.0.1:${Number(process.env.AUDIT_MONGODB_PERMISSIONS_PORT)}`;
+  const url = `mongodb://127.0.0.1:${Number(process.env.AUDIT_MONGODB_PERMISSIONS_PORT)}/?directConnection=true`;
   const admin = new MongoClient(url, { auth: { username: 'root', password: process.env.AUDIT_TEST_DB_PASSWORD }, authSource: 'admin',
     authMechanism: 'SCRAM-SHA-256', serverSelectionTimeoutMS: 10000 });
   const sessions = [];
@@ -247,6 +247,10 @@ test('mongodb: authenticated SCRAM roles, idempotent indexes, denied mutations a
     }
     const collections = sessions.map((client) => client.db(database).collection('audit_events'));
     const [writer, reader, maintenance] = collections.map((collection) => new MongoDbAuditTransport({ collection }));
+    const writerProbe = await writer.health();
+    assert.equal(writerProbe.writable, true);
+    assert.equal(writerProbe.writeReady, false, 'The identity indexes require listIndexes');
+    assert.equal((await reader.health()).readReady, true);
     const events = await tenantBoundary({ writer, reader, reapply: () => adminTransport.initialize(),
       tamperTenant: (eventId, tenantId) => db.collection('audit_events').updateOne({ _id: eventId }, { $set: { tenant_id: tenantId } }) });
     await assert.rejects(writer.query(), mongoDenied);

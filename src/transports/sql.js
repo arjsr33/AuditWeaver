@@ -7,39 +7,33 @@ const { addStorageMetadata } = require('./metadata');
 const COLUMNS = ['event_id', 'stream_id', 'sequence_number', 'event_type', 'classification', 'service_name',
   'actor_id', 'subject_id', 'tenant_id', 'created_at', 'retention_until', 'legal_hold', 'event_json'];
 
-function sqlHealth(rows) {
-  const keys = new Map();
-  for (const row of rows) {
-    if (!keys.has(row.name)) keys.set(row.name,[]);
-    keys.get(row.name).push(row.nonunique || row.prefix_length ? '' : row.colname);
-  }
-  const unique = [...keys.values()].map(cols=>cols.join(','));
-  const identityKeys = unique.includes('event_id') && unique.includes('stream_id,sequence_number');
-  return Object.freeze({ready:identityKeys,schemaReadable:true,identityKeys});
-}
+const { namespace, qualify, timeouts, deleteLimit, mysqlCheckout, mysqlResult, msRequest, msQuery, withPoolGuard } = require('../portable/sql-driver');
+const { auditHealth } = require('../portable/sql-metadata');
+const widths = {event_id:255,stream_id:100,event_type:200,classification:50,service_name:120,actor_id:255,subject_id:255,tenant_id:255};
 
 class MySqlAuditTransport {
   constructor(options = {}) {
-  const { execute, tableName = 'audit_events' } = optionsFor(options,['execute', 'tableName'],'MySQL transport');
-    if (typeof execute !== 'function') throw new TypeError('MySqlAuditTransport requires execute(sql, params)');
+    const config = optionsFor(options,['execute','tableName','pool','schemaName','databaseName','statementTimeoutMs','lockTimeoutMs'],'MySQL transport');
+    const {execute,pool,tableName='audit_events'} = config;
+    if ((execute === undefined) === (pool === undefined) || (pool !== undefined && typeof pool?.getConnection !== 'function') ||
+      (execute !== undefined && typeof execute !== 'function')) throw new TypeError('Supply execute(sql, params) or a connection pool');
+    this.limits = timeouts(config);
+    if (!pool && (this.limits.lockTimeoutMs || this.limits.statementTimeoutMs)) throw new TypeError('MySQL timeouts require a checkout-capable pool');
     this.execute = execute;
+    this.pool = pool;
+    this.schemaName = namespace(config);
     this.tableName = assertSafeIdentifier(tableName, 'tableName');
+    this.qualifiedTable = qualify(tableName,this.schemaName,false);
   }
 
   async _execute(statement, values) {
-    const result = await this.execute(statement, values);
-    if (!Array.isArray(result)) throw new TypeError('MySQL execute must return the mysql2 [result, fields] tuple');
-    return result[0];
+    const maria = this instanceof MariaDbAuditTransport;
+    if (this.pool) return mysqlCheckout(this.pool,maria,this.limits,run=>run(statement,values));
+    return mysqlResult(maria,await this.execute(statement,values));
   }
 
   async health() {
-    try {
-      await this._execute(`SELECT ${COLUMNS.join(', ')} FROM \`${this.tableName}\` WHERE 1=0`, []);
-      const rows = await this._execute(
-        'SELECT index_name AS name, column_name AS colname, non_unique AS nonunique, sub_part AS prefix_length FROM information_schema.statistics ' +
-        'WHERE table_schema=DATABASE() AND table_name=? ORDER BY index_name, seq_in_index', [this.tableName]);
-      return sqlHealth(rows);
-    } catch { return Object.freeze({ready:false, schemaReadable:false}); }
+    return auditHealth((sql,params)=>this._execute(sql,params),false,this.schemaName,this.tableName,COLUMNS);
   }
 
   async append(event) {
@@ -47,7 +41,7 @@ class MySqlAuditTransport {
     const values = COLUMNS.map((name) => name === 'created_at' || name === 'retention_until' ? sqlDate(columns[name]) :
       name === 'legal_hold' ? Number(columns[name]) : columns[name]);
     const result = await this._execute(
-      `INSERT INTO \`${this.tableName}\` (${COLUMNS.map((name) => `\`${name}\``).join(', ')}) VALUES (${COLUMNS.map(() => '?').join(', ')})`, values);
+      `INSERT INTO ${this.qualifiedTable} (${COLUMNS.map((name) => `\`${name}\``).join(', ')}) VALUES (${COLUMNS.map(() => '?').join(', ')})`, values);
     if (result?.affectedRows !== 1) throw new Error('Audit append was not acknowledged as one inserted row');
   }
 
@@ -62,30 +56,31 @@ class MySqlAuditTransport {
     if (normalized.to) { predicates.push('`created_at` <= ?'); values.push(sqlDate(normalized.to)); }
     values.push(normalized.limit, normalized.offset);
     const orderBy = normalized.streamId ? 'sequence_number ASC' : 'created_at ASC, event_id ASC';
-    const rows = await this._execute(`SELECT event_json FROM \`${this.tableName}\`${predicates.length ? ` WHERE ${predicates.join(' AND ')}` : ''} ORDER BY ${orderBy} LIMIT ? OFFSET ?`, values);
+    const rows = await this._execute(`SELECT event_json FROM ${this.qualifiedTable}${predicates.length ? ` WHERE ${predicates.join(' AND ')}` : ''} ORDER BY ${orderBy} LIMIT ? OFFSET ?`, values);
     if (!Array.isArray(rows)) throw new TypeError('Audit query did not return rows');
     return rows.map((row) => readEnvelope(row.event_json));
   }
 
   async getLastIntegrity() {
-    const rows = await this._execute(`SELECT event_json FROM \`${this.tableName}\` ORDER BY created_at DESC, event_id DESC LIMIT 1`, []);
+    const rows = await this._execute(`SELECT event_json FROM ${this.qualifiedTable} ORDER BY created_at DESC, event_id DESC LIMIT 1`, []);
     return rows[0] ? readEnvelope(rows[0].event_json).integrity?.hash || null : null;
   }
 
-  async purgeExpired(referenceDate = new Date()) {
-    const result = await this._execute(`DELETE FROM \`${this.tableName}\` WHERE legal_hold = 0 AND retention_until <= ?`, [sqlDate(dateValue(referenceDate, 'referenceDate'))]);
+  async purgeExpired(referenceDate = new Date(), options = {}) {
+    const limit = deleteLimit(options);
+    const result = await this._execute(`DELETE FROM ${this.qualifiedTable} WHERE legal_hold = 0 AND retention_until <= ?${limit?' ORDER BY retention_until, event_id LIMIT '+limit:''}`, [sqlDate(dateValue(referenceDate, 'referenceDate'))]);
     if (!Number.isSafeInteger(result?.affectedRows) || result.affectedRows < 0) throw new Error('Audit purge did not return an acknowledged deletion count');
     return { deletedCount: result.affectedRows };
   }
 }
 
-class MariaDbAuditTransport extends MySqlAuditTransport {
-  async _execute(statement, values) { return this.execute(statement, values); }
-}
+class MariaDbAuditTransport extends MySqlAuditTransport {}
 
 class MsSqlAuditTransport {
   constructor(options = {}) {
-  const { pool, sql, tableName = 'audit_events', schemaName = 'dbo' } = optionsFor(options,['pool', 'sql', 'tableName', 'schemaName'],'MSSQL transport');
+    const config = optionsFor(options,['pool','sql','tableName','schemaName','statementTimeoutMs','lockTimeoutMs'],'MSSQL transport');
+    const {pool, sql, tableName='audit_events',schemaName='dbo'} = config;
+    this.limits = timeouts(config);
     if (!pool || typeof pool.request !== 'function') throw new TypeError('MsSqlAuditTransport requires an open node-mssql pool');
     if (!sql || typeof sql.NVarChar !== 'function' || typeof sql.DateTime2 !== 'function' || !sql.BigInt || !sql.Int || !sql.Bit) {
       throw new TypeError('MsSqlAuditTransport requires the node-mssql sql type namespace');
@@ -98,28 +93,23 @@ class MsSqlAuditTransport {
   }
 
   _request(values) {
-    const request = this.pool.request();
+    const request = msRequest(this.pool,this.limits);
     values.forEach(({ value, type }, index) => request.input(`p${index}`, type, value));
-    return request;
+    return {query:statement=>withPoolGuard(this.pool,()=>msQuery(request,statement,this.limits))};
   }
 
   async health() {
-    try {
-      await this.pool.request().query(`SELECT TOP (0) ${COLUMNS.join(', ')} FROM ${this.qualifiedTable}`);
-      const request = this._request([{value:this.qualifiedTable,type:this.sql.NVarChar(255)}]);
-      const result = await request.query("SELECT i.name AS name, c.name AS colname FROM sys.indexes i " +
-        "JOIN sys.index_columns k ON i.object_id=k.object_id AND i.index_id=k.index_id " +
-        "JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id " +
-        "WHERE i.object_id=OBJECT_ID(@p0,'U') AND i.is_unique=1 AND i.is_disabled=0 AND i.has_filter=0 AND k.key_ordinal>0 ORDER BY i.name,k.key_ordinal");
-      return sqlHealth(result.recordset);
-    } catch { return Object.freeze({ready:false,schemaReadable:false}); }
+    return auditHealth(async (statement, args)=>{
+      const request = this._request(args.map(value=>({value,type:this.sql.NVarChar(255)})));
+      return (await request.query(statement)).recordset;
+    },true,this.schemaName,this.tableName,COLUMNS);
   }
 
   async append(event) {
     const columns = eventColumns(event);
     const values = COLUMNS.map((name) => ({ value: columns[name], type:
       name === 'sequence_number' ? this.sql.BigInt : name === 'legal_hold' ? this.sql.Bit :
-        name === 'created_at' || name === 'retention_until' ? this.sql.DateTime2(3) : this.sql.NVarChar(this.sql.MAX) }));
+        name === 'created_at' || name === 'retention_until' ? this.sql.DateTime2(3) : this.sql.NVarChar(widths[name] ?? this.sql.MAX) }));
     const result = await this._request(values).query(`INSERT INTO ${this.qualifiedTable} (${COLUMNS.map((name) => `[${name}]`).join(', ')}) VALUES (${values.map((_, index) => `@p${index}`).join(', ')})`);
     if (result?.rowsAffected?.reduce((sum, count) => sum + count, 0) !== 1) throw new Error('Audit append was not acknowledged as one inserted row');
   }
@@ -130,7 +120,7 @@ class MsSqlAuditTransport {
     const values = [];
     const bind = (value, type) => { values.push({ value, type }); return `@p${values.length - 1}`; };
     for (const [key, column] of Object.entries(FILTER_FIELDS)) {
-      if (normalized[key] !== undefined) predicates.push(`[${column}] = ${bind(normalized[key], this.sql.NVarChar(255))}`);
+      if (normalized[key] !== undefined) predicates.push(`[${column}] = ${bind(normalized[key], this.sql.NVarChar(widths[column]))}`);
     }
     if (normalized.from) predicates.push(`[created_at] >= ${bind(dateValue(normalized.from), this.sql.DateTime2(3))}`);
     if (normalized.to) predicates.push(`[created_at] <= ${bind(dateValue(normalized.to), this.sql.DateTime2(3))}`);
@@ -143,22 +133,28 @@ class MsSqlAuditTransport {
   }
 
   async getLastIntegrity() {
-    const result = await this.pool.request().query(`SELECT TOP (1) event_json FROM ${this.qualifiedTable} ORDER BY created_at DESC, event_id DESC`);
+    const result = await this._request([]).query(`SELECT TOP (1) event_json FROM ${this.qualifiedTable} ORDER BY created_at DESC, event_id DESC`);
     return result.recordset[0] ? readEnvelope(result.recordset[0].event_json).integrity?.hash || null : null;
   }
 
-  async purgeExpired(referenceDate = new Date()) {
+  async purgeExpired(referenceDate = new Date(), options = {}) {
+    const limit = deleteLimit(options);
     const result = await this._request([{ value: dateValue(referenceDate, 'referenceDate'), type: this.sql.DateTime2(3) }])
-      .query(`DELETE FROM ${this.qualifiedTable} WHERE legal_hold = 0 AND retention_until <= @p0`);
+      .query(`DELETE${limit?" TOP ("+limit+")":""} FROM ${this.qualifiedTable} WHERE legal_hold = 0 AND retention_until <= @p0`);
     const deletedCount = result?.rowsAffected?.reduce((sum, count) => sum + count, 0);
     if (!Number.isSafeInteger(deletedCount) || deletedCount < 0) throw new Error('Audit purge did not return an acknowledged deletion count');
     return { deletedCount };
   }
 }
 
-function buildMySqlSchema(tableName = 'audit_events') {
-  assertSafeIdentifier(tableName, 'tableName');
-  return `CREATE TABLE IF NOT EXISTS \`${tableName}\` (
+function buildMySqlSchema(tableName = 'audit_events', databaseName) {
+  if (typeof tableName === 'object' && databaseName === undefined) {
+    const o = optionsFor(tableName,['schemaName','databaseName','tableName'],'MySQL schema');
+    databaseName = namespace(o);
+    tableName = o.tableName === undefined ? 'audit_events' : o.tableName;
+  }
+  const name = qualify(tableName,databaseName,false);
+  return `CREATE TABLE IF NOT EXISTS ${name} (
   event_id VARCHAR(255) NOT NULL,
   stream_id VARCHAR(100) NOT NULL,
   sequence_number BIGINT NOT NULL,
@@ -186,7 +182,7 @@ function buildMySqlSchema(tableName = 'audit_events') {
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`;
 }
 
-function buildMariaDbSchema(tableName = 'audit_events') { return buildMySqlSchema(tableName); }
+function buildMariaDbSchema(tableName = 'audit_events', databaseName) { return buildMySqlSchema(tableName,databaseName); }
 
 function buildMsSqlSchema(tableName = 'audit_events', schemaName = 'dbo') {
   assertSafeIdentifier(tableName, 'tableName');

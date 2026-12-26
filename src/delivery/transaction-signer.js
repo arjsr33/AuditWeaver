@@ -17,6 +17,21 @@ function signerError(message, code, status = 'failed') {
   return Object.freeze(err);
 }
 
+async function signBatch(items,{now,key,keyId,serviceName,environment,eventRegistry},append) {
+      // No reusable stream cursor survives a release, rollback or ambiguous commit.
+      const streamId = randomUUID();
+      let previous = null;
+      const events = [];
+        for (const {envelope} of items) {
+          const unsigned = await prepareEvent(envelope,dateValue(now()).toISOString(),{key,keyId,serviceName,environment,eventRegistry});
+          const event = {...unsigned, integrity:{algorithm:'hmac-sha256',keyId,streamId,sequence:events.length+1,prevHash:previous}};
+          previous = event.integrity.hash = calculateHash(event,key);
+          await append(deepFreeze(event));
+          events.push(event);
+        }
+      return deepFreeze({status:'provisional',events,checkpoint:createCheckpoint(events.at(-1))});
+}
+
 function createPostgresTransactionSigner(config) {
   const { integrityKey, keyId, serviceName, environment = 'production', eventRegistry,
     schemaName = 'public', tableName = 'audit_events', now = () => new Date() } = optionsFor(config,
@@ -33,24 +48,14 @@ function createPostgresTransactionSigner(config) {
       const intents = [tx.intent,...additionalIntents(additional,eventRegistry,100)];
       const items = intents.map((intent,i)=>preparedEnvelope(tx,intent,i===0,null,eventRegistry));
       const transport = new PostgresAuditTransport({client,tableName,schemaName});
-      // No reusable stream cursor survives a release, rollback or ambiguous commit.
-      const streamId = randomUUID();
-      let previous = null;
       let savepoint = false;
-      const events = [];
       try {
         if ((await client.query('SAVEPOINT auditweaver_signed'))?.command !== 'SAVEPOINT') throw new Error();
         savepoint = true;
-        for (const {envelope} of items) {
-          const unsigned = await prepareEvent(envelope,dateValue(now()).toISOString(),{key,keyId,serviceName,environment,eventRegistry});
-          const event = {...unsigned, integrity:{algorithm:'hmac-sha256',keyId,streamId,sequence:events.length+1,prevHash:previous}};
-          previous = event.integrity.hash = calculateHash(event,key);
-          await transport.append(deepFreeze(event));
-          events.push(event);
-        }
+        const signed = await signBatch(items,{now,key,keyId,serviceName,environment,eventRegistry},event=>transport.append(event));
         if ((await client.query('RELEASE SAVEPOINT auditweaver_signed'))?.command !== 'RELEASE') throw new Error();
         savepoint = false;
-        return deepFreeze({status:'provisional',events,checkpoint:createCheckpoint(events.at(-1))});
+        return signed;
       } catch {
         if (savepoint) {
           try {
@@ -64,4 +69,4 @@ function createPostgresTransactionSigner(config) {
   });
 }
 
-module.exports = { createPostgresTransactionSigner };
+module.exports = { signerError, signBatch, createPostgresTransactionSigner };
