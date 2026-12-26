@@ -28,9 +28,10 @@ Start with the [developer guide](https://github.com/arjsr33/AuditWeaver/blob/mai
 
 ## Versions and upgrades
 
-| npm version | Released (UTC) | What changed | Upgrade guidance |
+| npm version | Notes dated (UTC) | What changed | Upgrade guidance |
 | --- | --- | --- | --- |
-| [0.1.0](https://www.npmjs.com/package/auditweaver/v/0.1.0) | 2026-12-26 | Current release. Registered events, role-aware readiness, worker recovery and stricter validation. | Review the steps below before moving from 0.0.x. |
+| [0.1.1](https://www.npmjs.com/package/auditweaver/v/0.1.1) | 2026-12-26 | Pseudonym lookup, offline PostgreSQL migration commands and automated release checks. | No schema, grant or key changes from 0.1.0. Keep existing worker settings and historical keys. |
+| [0.1.0](https://www.npmjs.com/package/auditweaver/v/0.1.0) | 2026-12-26 | Registered events, role-aware readiness, worker recovery and stricter validation. | Review the steps below before moving from 0.0.x. |
 | [0.0.3](https://www.npmjs.com/package/auditweaver/v/0.0.3) | 2026-12-21 | Development dependency updates. | Same runtime API as 0.0.2. |
 | [0.0.2](https://www.npmjs.com/package/auditweaver/v/0.0.2) | 2026-12-11 | Developer guide and integration recipes. | Same runtime API as 0.0.1. |
 | [0.0.1](https://www.npmjs.com/package/auditweaver/v/0.0.1) | 2026-12-11 | First public release. | Follow the 0.0.x upgrade steps below. |
@@ -46,12 +47,16 @@ The registry also lists `0.0.0-stage`, a temporary staging version from the firs
 
 Within `0.1.x`, updates preserve supported behavior. A breaking change before 1.0 requires a new minor line and migration notes. [Versioning and compatibility](docs/VERSIONING.md) explains version ranges, deprecations and the policy from 1.0 onward.
 
+### Upgrading within 0.1.x
+
+Existing 0.1.0 installations keep their database schemas, roles, keys and configuration. [Compute an actor or subject lookup](docs/API_GUIDE.md#look-up-a-pseudonym) using the original privacy settings. The [migration preview commands](docs/CLI_AND_EXPORT.md#preview-postgresql-migrations) are for older v1 schemas only.
+
 ## Install
 
-From your application's directory, install AuditWeaver and check the installation.
+These commands target the version described by this guide. Before it appears on npm, test the reviewed local tarball in a clean project. For a published release, run the following in your application directory.
 
 ```sh
-npm install auditweaver@0.1.0
+npm install auditweaver@0.1.1
 npx --no-install auditweaver doctor
 ```
 
@@ -147,7 +152,7 @@ const options = {
 };
 ```
 
-These options are passed to `createAuditLogger`. Custom key rules are additive, matched across camel/snake/kebab spellings; secret removal takes precedence. Opaque entity IDs are retained unless you add `id` to `hashKeys`. Queries then require the **stored pseudonym**, not the raw ID. Fields such as event labels, tenant IDs, policy notes and purpose codes are application-controlled metadata: never put secrets or direct personal identifiers there.
+These options are passed to `createAuditLogger`. Custom key rules are additive, matched across camel/snake/kebab spellings; secret removal takes precedence. Opaque entity IDs are retained unless you add `id` to `hashKeys`. Use [`computeAuditPseudonym`](docs/API_GUIDE.md#look-up-a-pseudonym) to query a hashed ID with its **stored pseudonym**. Fields such as event labels, tenant IDs, policy notes and purpose codes are application-controlled metadata: never put secrets or direct personal identifiers there.
 
 Key-name rules cannot find every secret embedded in arbitrary text. Prefer allowlisted business metadata and review sample events. Truncation can reduce forensic detail; very small custom limits can collapse correlation IDs and harm metrics. Reserved request type/phase/decision/date and outcome status fields retain their normalized semantics. Pseudonymization is not anonymization. Storage encryption, authorization, data residency and access logging remain deployment responsibilities.
 
@@ -197,4 +202,4 @@ Metrics group by tenant/service/type/correlation ID, deduplicate and pair indepe
 
 ## Contributing
 
-Run the tests and package checks from the [contributing guide](CONTRIBUTING.md).
+See the [contributing guide](CONTRIBUTING.md) for local tests and [release verification](docs/RELEASE_CHECKS.md) for dependency, package and provenance checks.

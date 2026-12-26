@@ -13,6 +13,8 @@ const run = (command, args) => execFileSync(command, args, { cwd: root, encoding
 const sha = (algorithm, value, encoding = 'hex') => createHash(algorithm).update(value).digest(encoding);
 
 function prepare() {
+  require('./release-docs').checkDocs();
+  require('./check-supply-chain').checkManifest(require('../package.json'));
   if (existsSync(destination)) throw new Error('Output directory exists. Select a new directory to preserve earlier evidence.');
   mkdirSync(path.dirname(destination), { recursive: true });
   const work = mkdtempSync(path.join(path.dirname(destination), '.auditweaver-pack-'));

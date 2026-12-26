@@ -18,7 +18,7 @@ The 0.0.2 and 0.0.3 registry archives have identical runtime source. The develop
 
 The old worker declarations omitted the three ignored settings, while JavaScript accepted them. The old intent declarations correctly excluded arbitrary fields. Historical v1 and policy-bound v2 rows must remain readable.
 
-## Choosing a mode in the development build
+## Choosing a mode
 
 | Path | Persistence boundary | Evidence and ordering |
 | --- | --- | --- |

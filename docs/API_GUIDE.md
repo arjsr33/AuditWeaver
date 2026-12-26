@@ -1,8 +1,8 @@
-# API and operations reference for 0.1.0
+# API and operations reference
 
 See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
 
-| API | Development contract |
+| API | Contract |
 | --- | --- |
 | `createOutboxEventRegistry`, `prepareOutboxIntent` | Freeze approved revisions and validate selectors |
 | `transactionAfter`, `reconcileAfter`, `captureInTransaction` | Methods of both outbox factories for deferred and externally owned work |
@@ -180,3 +180,27 @@ module.exports = async function probe() {
 | Verification or export fails | Check the correct key ID and historical key, tenant, complete ordered sequence, byte-preserved envelope, and trusted checkpoint. Check authorized retention or archival boundaries before treating a gap as tampering. |
 
 For application rollout, exercise an allowed write, a denied request, a database outage and an authorized history read in a test environment. The included [Express/PostgreSQL walkthrough](APPLICATION_INTEGRATION.md) shows expected domain, HTTP and delivery outcomes for that exercise.
+
+## Look up a pseudonym
+
+Use `computeAuditPseudonym` in an authorized server-side investigation. It reproduces a direct logger digest for an exact string. For example, when the original logger used tenant scope, a separate privacy key and `redaction.hashKeys: ['id']`, run this inside the authenticated context that owns the tenant.
+
+```js
+const { computeAuditPseudonym } = require('auditweaver');
+
+async function findSubject(bound, trustedTenantId, opaqueId, historicalPrivacyKey) {
+  const subjectId = computeAuditPseudonym(opaqueId, {
+    purpose: 'subject',
+    pseudonymScope: 'tenant',
+    tenantId: trustedTenantId,
+    privacyKeyId: 'privacy-v1',
+    pseudonymizationKey: historicalPrivacyKey
+  });
+  return bound.query({ subjectId });
+}
+```
+
+- Match the original key bytes and `hashPrefix` (default `hmac`). Supply exactly one key, a string or a Buffer of at least 32 bytes. Use `integrityKey` only when the original logger derived its privacy key from that signing key. Keep signing keys away from read-only tools.
+- In the default `logger` scope omit both tenant and privacy key ID. This scope does not separate tenants or purposes. Tenant scope requires both identifiers and derives a different digest for each purpose.
+- Use the exact captured string, 1 to 262,144 UTF-8 bytes. Select `actor`, `subject`, `resource`, `request`, `outcome`, `metadata`, `data` or `consumer_request`. For an actor lookup use `purpose: 'actor'` and query `actorId`. Available query filters are unchanged.
+- Only hashed values can match. The helper cannot restore omitted or masked fields, reproduce separate policy transforms or authorize a query. Restrict lookup access, avoid logging search terms and never expose a public digest endpoint. Treat the result as pseudonymous data.

@@ -12,6 +12,9 @@ const run = (command, args, cwd = temp) => execFileSync(command, args, { cwd, en
 try {
   const [packed] = JSON.parse(run(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', temp], root));
   assert.equal(packed.name, 'auditweaver');
+  if (/^\d+\.\d+\.\d+$/u.test(packed.version)) {
+    require('./check-supply-chain').checkPublicFiles(packed.files.map(file => file.path));
+  }
   assert(packed.files.some((file) => file.path === 'types/index.d.ts'));
   assert(packed.files.some((file) => file.path === 'types/index.d.mts'));
   for (const { path: name } of packed.files) {
@@ -36,7 +39,7 @@ try {
     import { createRequire } from 'node:module';
     import * as esm from 'auditweaver';
     const cjs = createRequire(import.meta.url)('auditweaver');
-    for (const name of ['createPostgresOutbox','createPostgresOutboxWorker','createPostgresLifecycle','createPostgresPolicyHistory',
+    for (const name of ['computeAuditPseudonym','createPostgresOutbox','createPostgresOutboxWorker','createPostgresLifecycle','createPostgresPolicyHistory',
       'registerFastifyAudit','createNestAuditInterceptor','createPrismaAuditExtension','observeMongoCollection','prepareSelectedChanges','projectAuditError','createCoverageRegistry']) assert.equal(typeof cjs[name],'function');
     assert.deepEqual(Object.keys(esm).filter(k => k !== 'default').sort(), Object.keys(cjs).sort());
     for (const api of [cjs, esm]) {
@@ -65,6 +68,15 @@ try {
   const quickstart = JSON.parse(run(process.execPath, [path.join(temp, 'node_modules/auditweaver/examples/open-source-quickstart.mjs')]));
   assert.equal(quickstart.records, 1);
   assert.match(quickstart.sha256, /^[a-f0-9]{64}$/u);
+  const readme = readFileSync(path.join(temp, 'node_modules/auditweaver/README.md'), 'utf8');
+  const example = readme.split('## Quick start\n')[1]?.split('```js\n')[1]?.split('```')[0];
+  assert(example, 'Expected an executable README quick start');
+  const startup = "process.env.AUDIT_INTEGRITY_KEY = require('node:crypto').randomBytes(32).toString('base64');\n";
+  assert.match(run(process.execPath, ['--input-type=commonjs', '-e', startup + example]).trim(), / true$/u);
+  for (const target of ['migrate-outbox', 'migrate-lifecycle']) {
+    const sql = run(npm, ['exec', '--offline', '--', 'auditweaver', 'schema', target, '--schema', 'example']);
+    assert.match(sql, /^BEGIN ISOLATION LEVEL READ COMMITTED;\n[\s\S]+"example"\.[\s\S]+COMMIT;\s*$/u);
+  }
   const cli = (...args) => JSON.parse(run(npm, ['exec', '--offline', '--', 'auditweaver', ...args]));
   const doctor = cli('doctor');
   assert.equal(doctor.version, packed.version);
@@ -73,13 +85,14 @@ try {
   assert.equal(cli('config', 'check', 'auditweaver.config.cjs').valid, true);
   assert.equal(cli('coverage').applicationObservation, 'unmeasured');
   const runtimeNames = Object.keys(require(path.join(temp, 'node_modules/auditweaver'))).sort();
-  const types = `import { createAuditContext, inspectAdapter, type DeliveryAdapter, type InstrumentationAdapter, createAuditLogger, MemoryAuditTransport, verifyEvent } from 'auditweaver';
+  const types = `import { computeAuditPseudonym, createAuditContext, inspectAdapter, type DeliveryAdapter, type InstrumentationAdapter, createAuditLogger, MemoryAuditTransport, verifyEvent } from 'auditweaver';
 type ActualName = ${runtimeNames.map(name => JSON.stringify(name)).join(' | ')};
 type DeclaredName = Exclude<keyof typeof import('auditweaver'), 'default'>;
 type ExpectNever<T extends never> = T;
 type MissingDeclaration = ExpectNever<Exclude<ActualName, DeclaredName>>;
 type MissingImplementation = ExpectNever<Exclude<DeclaredName, ActualName>>;
 declare const secret: string;
+const lookup: string = computeAuditPseudonym('opaque', { integrityKey: secret, purpose: 'actor' });
 const logger = createAuditLogger({transport: new MemoryAuditTransport(), integrityKey: secret});
 // @ts-expect-error a plain byte array is not a Node Buffer
 createAuditLogger({transport: new MemoryAuditTransport(), integrityKey: new Uint8Array(32)});

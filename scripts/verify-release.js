@@ -61,6 +61,7 @@ function verifyArchive(run, version, evidence, manifest, bytes) {
   assert.equal(manifest.name, 'auditweaver');
   assert.equal(manifest.version, version);
   assert.equal(manifest.repository.url, 'git+https://github.com/' + repository + '.git');
+  require('./check-supply-chain').checkManifest(manifest);
   assert(!manifest.private && !manifest.publishConfig, 'Unexpected publish configuration');
 }
 
@@ -102,7 +103,7 @@ async function main() {
   assert(response.ok, 'Could not verify npm registry state');
   const publish = shouldPublish(await response.json(), version, evidence.integrity);
   writeFileSync(join(directory, 'auditweaver.tgz'), bytes, { flag: 'wx' });
-  appendFileSync(output, 'version=' + version + '\nartifact=' + artifact.id + '\ndigest=' + evidence.sha256 +
+  appendFileSync(output, 'commit=' + sha + '\nversion=' + version + '\nartifact=' + artifact.id + '\ndigest=' + evidence.sha256 +
     '\npublish=' + publish + '\n');
   console.log('Verified', evidence.package, 'from main commit', sha, 'CI run', run.id, 'SHA-256', evidence.sha256);
 }

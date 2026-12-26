@@ -24,3 +24,5 @@ This packs the current tree and creates a temporary consumer. npm installs exact
 CI also runs `npm run test:compat -- --postgres /absolute/path/to/candidate.tgz` against the archive created by `scripts/prepare-release.js`. Use only a disposable PostgreSQL container with Docker, `AUDIT_INTEGRATION=1`, `AUDIT_INTEGRATION_DATABASES=postgres`, its `AUDIT_TEST_CONTAINER` ID, `AUDIT_TEST_DB_PASSWORD` and local `AUDIT_POSTGRES_PORT` (default 15432). This drill creates and drops temporary schemas and restore databases. It tests migration, replay, hold evidence, rotation and restore. The [workflow](https://github.com/arjsr33/AuditWeaver/blob/main/.github/workflows/ci.yml) shows the environment and cleanup.
 
 Preserve published fixtures and their hashes. Add representative consumer calls as contracts evolve. Automated checks cover the exercised paths. Review documented behavior and integration-specific changes separately.
+
+For each change, update affected guides, examples and declarations with the implementation. Follow the [release checklist](docs/RELEASE_CHECKS.md) for the documentation, compatibility and supply-chain gates.

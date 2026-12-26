@@ -54,3 +54,34 @@ test('CLI generates config exclusively, prints schema offline and labels unmeasu
     assert(!invalid.stderr.includes('synthetic-secret'));
   } finally { rmSync(cwd, {recursive:true, force:true}); }
 });
+
+test('migration CLI prints only reviewed v1 to v2 SQL in a single transaction', () => {
+  const api = require('auditweaver');
+  const call = (...args) => spawnSync(process.execPath, [resolve('bin/auditweaver.js'), 'schema', ...args], { encoding: 'utf8' });
+  for (const [target, build, flags, options] of [
+    ['migrate-outbox', api.buildPostgresOutboxMigration,
+      ['--outbox-table', 'source', '--progress-table', 'progress'], { outboxTableName: 'source', progressTableName: 'progress' }],
+    ['migrate-lifecycle', api.buildPostgresLifecycleMigration,
+      ['--registry-table', 'holds', '--lock-timeout-ms', '5000'], { registryTable: 'holds', lockTimeoutMs: 5000 }]
+  ]) {
+    for (const custom of [true, false]) {
+      const result = call(target, ...(custom ? ['--schema', 'audit', '--from-version', '1', ...flags] : []));
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, '');
+      const sql = build({ fromVersion: 1, ...(custom ? { schemaName: 'audit', ...options } : {}) });
+      assert.equal(result.stdout, 'BEGIN ISOLATION LEVEL READ COMMITTED;\n' + sql + '\nCOMMIT;\n');
+    }
+  }
+  for (const args of [
+    ['migrate-outbox', '--schema', 'synthetic-private;'], ['migrate-lifecycle', '--schema'],
+    ['migrate-lifecycle', '--schema', 'a', '--schema', 'b'], ['migrate-outbox', '--from-version', '2'],
+    ['migrate-lifecycle', '--from-version', '01'], ['migrate-lifecycle', '--lock-timeout-ms', '1e3'],
+    ['migrate-lifecycle', '--lock-timeout-ms', '30001'], ['migrate-outbox', '--registry-table', 'holds'],
+    ['migrate-lifecycle', '--outbox-table', 'source'], ['migrate-outbox', '--execute', 'yes']
+  ]) {
+    const result = call(...args);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert(!result.stderr.includes('synthetic-private'));
+  }
+});

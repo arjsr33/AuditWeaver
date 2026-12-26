@@ -36,3 +36,7 @@ Review the [outbox and worker upgrade](TRANSACTIONAL_OPERATIONS.md) and the [lif
 4. Verify the packed candidate against published packages before retaining a release artifact. See [contributor checks](../CONTRIBUTING.md). Include database prerequisites, downtime, rollback limits and validation steps in any required migration guide.
 
 The newest stable npm release is the recommended starting point. Historical versions are compatibility fixtures. Their inclusion does not promise ongoing maintenance or backports. Report problems through the [security reporting channel](../SECURITY.md#reporting-a-security-issue) when appropriate.
+
+## Every release, including patches
+
+Follow the [release checklist](RELEASE_CHECKS.md) before approving the release commit and repeat the release checks on the tag. Ship the matching guides, examples, dated changelog and migration advice in the same archive as the change. A documentation correction after publication cannot change the bytes users already received.

@@ -11,7 +11,7 @@ Existing schema v1 installations must follow the [upgrade procedure](TRANSACTION
 From the application's directory, install AuditWeaver and the example's dependencies, then copy the example into your project.
 
 ```sh
-npm install auditweaver@0.1.0 express@5.3.0 pg@8.23.1
+npm install auditweaver@0.1.1 express@5.3.0 pg@8.23.1
 cp node_modules/auditweaver/examples/express-postgres.js ./audit-documents.cjs
 npx --no-install auditweaver doctor
 ```

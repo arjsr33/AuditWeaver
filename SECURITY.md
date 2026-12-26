@@ -15,3 +15,5 @@ Include the affected AuditWeaver version, the impact and a minimal example using
 ## Transactional deployment
 
 Follow the [least-privilege and recovery guide](docs/TRANSACTIONAL_OPERATIONS.md). Protect source rows and reviewed definition files independently. The unkeyed source hash cannot authenticate a privileged rewrite. Only release signed checkpoints after acknowledged commit. Restrict worker reconciliation and snapshot access to infrastructure operators. Do not expose operational IDs through public diagnostics. Keep old verification keys and independent protected stream inventories.
+
+See [release verification](docs/RELEASE_CHECKS.md) for dependency checks, artifact identity, provenance and the response to an unexpected registry result.

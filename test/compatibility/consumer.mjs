@@ -54,6 +54,24 @@ async function produce(api, key) {
 
 for (const [alias, spec] of Object.entries(dependencies)) {
   const previous = require(alias);
+  test(spec + ' pseudonyms are reproducible with historical keys', async () => {
+    const integrityKey = randomBytes(32);
+    const tenantId = randomUUID();
+    const id = randomUUID();
+    for (const tenant of [true, false]) {
+      const keys = tenant ? { pseudonymizationKey: randomBytes(32) } : { integrityKey };
+      const scope = tenant ? { pseudonymScope: 'tenant', privacyKeyId: 'prior' } : {};
+      const logger = previous.createAuditLogger({ integrityKey, ...keys, ...scope,
+        transport: new previous.MemoryAuditTransport(), redaction: { hashKeys: ['id'] } });
+      try {
+        const event = await logger.log({ eventType: 'record.opened', tenantId, subject: { id } });
+        const lookup = current.computeAuditPseudonym(id, {
+          purpose: 'subject', ...scope, ...keys, ...(tenant ? { tenantId } : {})
+        });
+        assert.equal(event.subject.id, lookup);
+      } finally { await logger.close(); }
+    }
+  });
   test(spec + ' public entry points and legacy capture contract', async () => {
     assert.equal(current, cjs);
     compareExports(previous, cjs, 'CommonJS');

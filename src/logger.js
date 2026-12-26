@@ -2,6 +2,7 @@
 const { validateEvidenceOptions } = require('./compliance');
 const { optionsFor } = require('./options');
 const crypto = require('node:crypto');
+const { privacyKey, purposeKey: derivePurposeKey } = require('./pseudonym');
 const {compileRetention,selectRetention} = require('./policy/retention');
 const { reportSuppression, ensureOutsideSuppressionSink } = require('./suppression');
 const { applyPolicy, assertPolicyRegistry, PolicySuppressionError } = require('./policy');
@@ -50,8 +51,7 @@ class AuditLogger {
       throw new TypeError('Suppression evidence requires a callback and a policy registry');
     }
     this.#key = keyBuffer(options.integrityKey);
-    this.#privacyKey = options.pseudonymizationKey !== undefined ? keyBuffer(options.pseudonymizationKey, 'pseudonymizationKey') :
-      crypto.createHmac('sha256', this.#key).update('auditweaver:pseudonymization:v2').digest();
+    this.#privacyKey = privacyKey(this.#key, options.pseudonymizationKey);
     this.pseudonymScope = options.pseudonymScope ?? 'logger';
     if (!['tenant','logger'].includes(this.pseudonymScope)) throw new TypeError('Invalid pseudonym scope');
     if (this.pseudonymScope === 'tenant') this.privacyKeyId = text(options.privacyKeyId, 'privacyKeyId', 100);
@@ -168,9 +168,7 @@ class AuditLogger {
     const tenantId = input.tenantId ?? this.tenantId;
     const tenantScoped = this.pseudonymScope === 'tenant';
     if (tenantScoped) text(tenantId,'trusted tenant for pseudonymization',200);
-    const purposeKey = purpose => tenantScoped
-      ? crypto.createHmac('sha256',this.#privacyKey).update(JSON.stringify(['auditweaver:tenant-key:v1',this.privacyKeyId,tenantId,purpose])).digest()
-      : this.#privacyKey;
+    const purposeKey = purpose => derivePurposeKey(this.#privacyKey, purpose, tenantScoped ? this.privacyKeyId : undefined, tenantId);
     const protect = (value,purpose) => redactObject(value, this.redaction, purposeKey(purpose));
     const consumerRequest = normalizeConsumerRequest(input.consumerRequest);
     if (classification === 'consumer_request' && !consumerRequest) throw new TypeError('consumer_request events require consumerRequest');

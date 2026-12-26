@@ -10,7 +10,33 @@ const schemas = new Map([
   ['postgres', api.buildPostgresSchema], ['mysql', api.buildMySqlSchema],
   ['mariadb', api.buildMariaDbSchema], ['mssql', api.buildMsSqlSchema], ['outbox',api.buildPostgresOutboxSchema], ['lifecycle',api.buildPostgresLifecycleSchema], ['policy',api.buildPostgresPolicySchema], ['worker',api.buildPostgresOutboxWorkerSchema]
 ]);
-const usage = 'auditweaver init | doctor | coverage | verify <content> <manifest.json> <trust.cjs> | config check <trusted-config.cjs> | policy check <policy.json> | health <trusted-probe.cjs> | schema check <trusted-health-probe.cjs> | schema <postgres|mysql|mariadb|mssql|outbox|worker|lifecycle|policy>';
+const usage = 'auditweaver init | doctor | coverage | verify <content> <manifest.json> <trust.cjs> | config check <trusted-config.cjs> | policy check <policy.json> | health <trusted-probe.cjs> | schema check <trusted-health-probe.cjs> | schema <postgres|mysql|mariadb|mssql|outbox|worker|lifecycle|policy>' +
+  '\n  schema migrate-outbox [--schema NAME] [--outbox-table NAME] [--progress-table NAME]' +
+  '\n  schema migrate-lifecycle [--schema NAME] [--registry-table NAME] [--lock-timeout-ms MS]' +
+  '\n  Migration commands print PostgreSQL v1 to v2 SQL only. Both accept --from-version 1.';
+
+function migration(target, args) {
+  const outbox = target === 'migrate-outbox';
+  const fields = new Map([
+    ['--schema', 'schemaName'],
+    ...(outbox ? [['--outbox-table', 'outboxTableName'], ['--progress-table', 'progressTableName']]
+      : [['--registry-table', 'registryTable'], ['--lock-timeout-ms', 'lockTimeoutMs']]),
+    ['--from-version', 'fromVersion']
+  ]);
+  const options = {};
+  for (let i = 0; i < args.length; i += 2) {
+    const key = fields.get(args[i]);
+    const value = args[i + 1];
+    if (!key || !value || Object.hasOwn(options, key)) throw new Error('usage');
+    if (key === 'fromVersion' || key === 'lockTimeoutMs') {
+      if (!/^[1-9][0-9]{0,4}$/u.test(value)) throw new Error('usage');
+      options[key] = Number(value);
+    } else options[key] = value;
+  }
+  const build = outbox ? api.buildPostgresOutboxMigration : api.buildPostgresLifecycleMigration;
+  return 'BEGIN ISOLATION LEVEL READ COMMITTED;\n' + build({ fromVersion: 1, ...options }) + '\nCOMMIT;';
+}
+
 function readBounded(file,maxBytes) {
   const fd=fs.openSync(file,fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
   try {
@@ -29,6 +55,9 @@ function readBounded(file,maxBytes) {
 }
 async function run(args) {
   const [command, engine] = args;
+  if (command === 'schema' && ['migrate-outbox', 'migrate-lifecycle'].includes(engine)) {
+    return migration(engine, args.slice(2));
+  }
   if (command === 'schema' && engine === 'check' && args.length === 3 && path.extname(args[2]) === '.cjs') {
     const probe = require(path.resolve(args[2]));
     if (typeof probe !== 'function') throw new Error('Invalid probe');

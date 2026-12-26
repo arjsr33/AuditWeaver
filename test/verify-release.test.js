@@ -55,3 +55,23 @@ test('publication is monotonic and an identical retry is a no-op', () => {
   assert.equal(shouldPublish(registry, '1.2.9', 'expected'), false);
   assert.throws(() => shouldPublish(registry, '1.2.9', 'different'));
 });
+
+test('registry confirmation binds the package bytes to this workflow, ref, commit and run attempt', () => {
+  const { checkProvenance } = require('../scripts/verify-published');
+  const bytes = Buffer.from('synthetic');
+  const repository = 'https://github.com/' + repo;
+  const context = { version: '1.2.3', bytes, ref: 'refs/tags/v1.2.3', commit: sha,
+    invocation: repository + '/actions/runs/42/attempts/1' };
+  const statement = {
+    subject: [{ name: 'pkg:npm/auditweaver@1.2.3', digest: { sha512: createHash('sha512').update(bytes).digest('hex') } }],
+    predicate: { buildDefinition: {
+      externalParameters: { workflow: { repository, ref: context.ref, path: '.github/workflows/publish.yml' } },
+      resolvedDependencies: [{ digest: { gitCommit: sha } }]
+    }, runDetails: { metadata: { invocationId: context.invocation } } }
+  };
+  checkProvenance(statement, context);
+  for (const change of [{ version: '1.2.4' }, { bytes: Buffer.from('other') }, { ref: 'refs/heads/main' },
+    { commit: 'b'.repeat(40) }, { invocation: repository + '/actions/runs/42/attempts/2' }]) {
+    assert.throws(() => checkProvenance(statement, { ...context, ...change }));
+  }
+});

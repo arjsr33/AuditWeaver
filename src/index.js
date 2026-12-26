@@ -27,7 +27,9 @@ const { COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES, STARTER
 const { PostgresAuditTransport, buildPostgresSchema, MemoryAuditTransport, MySqlAuditTransport, MariaDbAuditTransport, MsSqlAuditTransport, MongoDbAuditTransport, buildMySqlSchema, buildMariaDbSchema, buildMsSqlSchema } = require('./transports');
 const { verifyEvent, verifyChain, createCheckpoint } = require('./integrity');
 const { ADAPTER_CONTRACT_VERSION, validateAdapterMetadata, inspectAdapter } = require('./contracts');
+const { computeAuditPseudonym } = require('./pseudonym');
 module.exports = {
+  computeAuditPseudonym,
   createPostgresTransactionSigner,
   checkPostgresReadiness, buildPostgresOutboxMigration,
   verifyPostgresSnapshot,

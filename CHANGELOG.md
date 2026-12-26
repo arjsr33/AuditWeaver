@@ -2,10 +2,17 @@
 
 See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#versions-and-upgrades). Dates are UTC.
 
-## Unreleased
+## 0.1.1 - 2026-12-26
+
+**Highlights.** Pseudonym lookup, offline PostgreSQL migration commands and automated release checks.
+
+**Upgrade.** No schema, grant or key changes from 0.1.0. Keep existing worker settings and historical keys.
 
 ### Added
 
+- [`computeAuditPseudonym`](docs/API_GUIDE.md#look-up-a-pseudonym) reproduces existing direct logger digests for authorized lookups.
+- [Offline migration commands](docs/CLI_AND_EXPORT.md#preview-postgresql-migrations) print the existing v1 to v2 SQL for review.
+- Document synchronization, packaged link validation and supply-chain checks before and after publication.
 - Compatibility checks for prior npm releases, including signed evidence, TypeScript consumers and PostgreSQL migration and restore.
 - A public versioning policy and a release history in the README.
 

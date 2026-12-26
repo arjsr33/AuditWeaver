@@ -29,7 +29,7 @@ jobs:
       ((github.event_name == 'release' && !github.event.release.prerelease) ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.check.outputs.version }}
       artifact: ${{ steps.check.outputs.artifact }}
@@ -51,6 +51,24 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
           RELEASE_SHA: ${{ github.event_name == 'release' && github.sha || '' }}
         run: node scripts/verify-release.js
+      - name: Check out the verified tag commit for fresh release checks
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.check.outputs.commit }}
+          path: candidate
+          persist-credentials: false
+      - name: Recheck locked dependencies, documentation and exact archive
+        working-directory: candidate
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          test "$(node -p "require('./package.json').version")" = "$VERSION"
+          node scripts/check-supply-chain.js
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run docs:check
+          node test/compatibility/inventory.js
+          npm run test:compat
+          node scripts/package-smoke.js "$RUNNER_TEMP/auditweaver.tgz"
       - name: Rehearse publication without publishing credentials
         working-directory: ${{ runner.temp }}
         run: npm publish ./auditweaver.tgz --dry-run --ignore-scripts --access public --tag latest --registry=https://registry.npmjs.org/
@@ -93,4 +111,31 @@ jobs:
             sleep 10
           done
           echo "::error::Check npm registry status and integrity before retrying."
+          exit 1
+
+  confirm:
+    needs: [verify, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify the public install, registry signature and provenance
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIGEST: ${{ needs.verify.outputs.digest }}
+        run: |
+          for attempt in {1..12}; do
+            if node scripts/verify-published.js; then exit 0; fi
+            sleep 30
+          done
+          echo "::error::Registry confirmation failed. Do not publish again. Inspect the original release."
           exit 1

@@ -57,7 +57,17 @@ async function main(){
     const evidence='SELECT record_id, evidence_json FROM '+schemaName+'.audit_lifecycle ORDER BY record_id';
     const historical=(await pool.query(evidence)).rows;
     assert.equal(historical.length,1);
-    if (migrate) {
+    if (migrate && process.argv[3]) {
+      // Review the installed CLI output against the original builders before
+      // exercising it on the isolated copy. Each preview owns its transaction.
+      for (const [target,build] of [['migrate-outbox',api.buildPostgresOutboxMigration],
+        ['migrate-lifecycle',api.buildPostgresLifecycleMigration]]) {
+        const sql=execFileSync(process.execPath,[resolve(process.argv[3],'bin/auditweaver.js'),
+          'schema',target,'--schema',schemaName],{encoding:'utf8'}).trim();
+        assert.equal(sql,'BEGIN ISOLATION LEVEL READ COMMITTED;\n'+build({schemaName,fromVersion:1})+'\nCOMMIT;');
+        await pool.query(sql);
+      }
+    } else if (migrate) {
       const client=await pool.connect();
       try {
         await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');

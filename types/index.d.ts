@@ -206,6 +206,19 @@ export interface PolicyRegistry {
 }
 export function createPolicyRegistry(): PolicyRegistry;
 export class PolicySuppressionError extends Error { constructor(decision:PolicyDecision); readonly code:'AUDIT_POLICY_SUPPRESSED'; readonly decision:PolicyDecision; }
+export type AuditPseudonymOptions = {
+  purpose: 'actor' | 'subject' | 'resource' | 'request' | 'outcome' | 'metadata' | 'data' | 'consumer_request';
+  hashPrefix?: string;
+} & (
+  | { pseudonymizationKey: string | NodeBuffer; integrityKey?: never }
+  | { integrityKey: string | NodeBuffer; pseudonymizationKey?: never }
+) & (
+  | { pseudonymScope?: 'logger'; tenantId?: never; privacyKeyId?: never }
+  | { pseudonymScope: 'tenant'; tenantId: string; privacyKeyId: string }
+);
+/** Reproduce a direct logger's redaction digest for an exact string. Performs no query or authorization. */
+export function computeAuditPseudonym(value: string, options: AuditPseudonymOptions): string;
+
 export interface AuditLoggerOptions {
   suppressionSink?:(receipt:Readonly<{kind:'policy_exclusion';policy:PolicyReference;activationSequence:number;ruleIds:readonly string[];reasonCode:'rule_exclusion'}>)=>boolean|Promise<boolean>;
   retentionSchedule?:{version:string;defaultKey:string;rules:readonly {id:string;priority:number;key:string;eventType?:string;dataCategory?:string}[]};

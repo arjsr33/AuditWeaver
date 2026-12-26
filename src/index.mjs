@@ -1,5 +1,6 @@
 import api from './index.js';
 export const {
+  computeAuditPseudonym,
   createPostgresTransactionSigner,
   checkPostgresReadiness, buildPostgresOutboxMigration,
   verifyPostgresSnapshot,
