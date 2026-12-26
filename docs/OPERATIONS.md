@@ -1,5 +1,7 @@
 # Operating AuditWeaver
 
+See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
+
 ## Trust boundary and responsibilities
 
 Run AuditWeaver in a trusted Node.js backend or worker. Never bundle signing keys or database clients into browser code. Authenticate requests first; derive actor and tenant identity from your server session. Validate business metadata before logging. Treat all stored payloads as untrusted when viewing/exporting them: verify signatures, escape output, authorize access and enforce tenant filters.

@@ -1,4 +1,17 @@
-# API and operations reference for 0.0.3
+# API and operations reference for 0.1.0
+
+See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
+
+| API | Development contract |
+| --- | --- |
+| `createOutboxEventRegistry`, `prepareOutboxIntent` | Freeze approved revisions and validate selectors |
+| `transactionAfter`, `reconcileAfter`, `captureInTransaction` | Methods of both outbox factories for deferred and externally owned work |
+| `createPostgresTransactionSigner` | Provisional signed batches on a dedicated transaction client |
+| `validatePostgresAuditConfig`, `checkPostgresReadiness` | Configuration-only validation and role-specific catalogue checks |
+| `buildPostgresOutboxMigration`, `buildPostgresLifecycleMigration` | Operator-run upgrades from v1 outbox/worker and v1 lifecycle ledgers to schema 2 |
+| Worker `health`, `backlog`, `metrics`, `inspectQuarantine`, `recover`, `repairQueue` | Stream-verified readiness, fast queue backlog probe, full metrics (including `unagedSucceeded`), authorized recovery and bounded queue repair |
+| Lifecycle `placeHold`, `releaseHold`, `purge`, `compactOutbox`, `getCompactionRun`, `getRun` | Scope-isolated multi-tenant or `singleTenant` holds, `READ COMMITTED` index-backed purge, and whole-transaction atomic outbox compaction |
+| `verifyPostgresSnapshot` | Whole-table keyset-paginated, multi-key, indexed-column and digest verification |
 
 Use the package root for CommonJS, ESM and TypeScript imports. This reference follows the lifetime of an event from capture to retrieval and export. [First event](GUIDE.md) · [Database setup](DATABASE_SETUP.md) · [Framework and source integrations](CAPTURE_GUIDE.md) · [Full TypeScript declarations](../types/index.d.ts)
 

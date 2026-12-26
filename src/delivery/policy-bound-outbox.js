@@ -51,24 +51,26 @@ function digest(decision) {
   return createHash('sha256').update('auditweaver:outbox-policy-decision:v1\0').update(canonicalStringify(decision)).digest('hex');
 }
 
-function sourceFacts(transaction, intent) {
-  const prepared = require('./postgres-outbox').prepareOutboxIntent(intent);
-  return { eventType: `audit.outbox.${prepared.kind}`, action: prepared.kind, tenantId: transaction.tenantId,
-    actor: transaction.actor, resource: prepared.resourceId ? { type: 'opaque_reference', id: prepared.resourceId } : null,
-    operation: { kind: prepared.kind, ...(prepared.sensitivity ? { sensitivity: prepared.sensitivity } : {}) },
-    compliance: { jurisdictions: [] }, metadata: null, data: null };
+const { eventFacts, definitionFor } = require('./event-registry');
+const { optionsFor } = require('../options');
+
+function sourceFacts(transaction, intent, registry) {
+  const prepared = require('./postgres-outbox').prepareOutboxIntent(intent,registry);
+  return { ...eventFacts(transaction.actor,prepared,registry), tenantId: transaction.tenantId, actor: transaction.actor,
+    operation: { kind: prepared.kind, result:prepared.result, ...(prepared.sensitivity ? { sensitivity: prepared.sensitivity } : {}) },
+    metadata:null, data:null };
 }
 
-function decisionFor(selection, transaction, intent) {
-  const decision = deepFreeze({ ...selection.registry.evaluate(sourceFacts(transaction, intent)), activationSequence: selection.reference.revision });
+function decisionFor(selection, transaction, intent, registry) {
+  const decision = deepFreeze({ ...selection.registry.evaluate(sourceFacts(transaction, intent,registry)), activationSequence: selection.reference.revision });
   if (decision.capture === 'exclude') {
     const suppressed = new PolicySuppressionError(decision); FAILURES.add(suppressed); throw suppressed;
   }
   return decision;
 }
 
-function bindingFor(selection, transaction, intent) {
-  const decision = decisionFor(selection, transaction, intent);
+function bindingFor(selection, transaction, intent, registry) {
+  const decision = decisionFor(selection, transaction, intent,registry);
   return normalizeOutboxPolicyBinding({ version: 1, ...selection.reference, policyId: decision.policy.id, policyVersion: decision.policy.version,
     decisionHash: digest(decision), capture: decision.capture });
 }
@@ -114,7 +116,8 @@ function select(selections, expected) {
 }
 
 function createPolicyBoundPostgresOutbox(options = {}) {
-  const { policyHistory, policyCredentials, policyRevision, ...outboxOptions } = options;
+  const { policyHistory, policyCredentials, policyRevision, ...outboxOptions } = optionsFor(options,
+    [...require('./postgres-outbox').captureKeys,'policyHistory','policyCredentials','policyRevision'],'Policy-bound outbox');
   if (Object.hasOwn(outboxOptions, 'policyAdmission')) throw new TypeError('Caller-provided outbox policy admission is not supported');
   const expected = revision(policyRevision);
   const load = historySource({ policyHistory, policyCredentials });
@@ -129,29 +132,33 @@ function createPolicyBoundPostgresOutbox(options = {}) {
     }).finally(() => { pending = null; });
     return pending;
   }
-  const admission = Object.freeze({ async begin(transaction) {
+  const admission = Object.freeze({ async begin(transaction, deferred) {
     const selection = await resolvedSelection();
-    return Object.freeze({ primaryBinding: bindingFor(selection, transaction, transaction.intent), bind: (intent) => bindingFor(selection, transaction, intent) });
+    return Object.freeze({ primaryBinding: deferred ? null : bindingFor(selection, transaction, transaction.intent,outboxOptions.eventRegistry), bind: (intent) => bindingFor(selection, transaction, intent,outboxOptions.eventRegistry) });
   } });
   ADMISSIONS.add(admission);
   return require('./postgres-outbox').createPostgresOutbox({ ...outboxOptions, policyAdmission: admission });
 }
 
 function createPostgresOutboxPolicyResolver(options = {}) {
-  const load = historySource(options);
+  const checked = optionsFor(options,['policyHistory','policyCredentials'],'Outbox policy resolver');
+  const load = historySource(checked);
+  const { policyHistory, policyCredentials } = checked;
   let selections = null;
-  const resolver = async (rawEnvelope) => {
+  let loadedRevision = -1;
+  const resolver = async (rawEnvelope, registry) => {
     const envelope = snapshotJson(rawEnvelope, { maxBytes: 4096, maxDepth: 6, maxNodes: 128, rejectUnsafeKeys: true });
     if (envelope?.version === 1 && !Object.hasOwn(envelope, 'policyBinding')) return undefined;
     try {
-      if (envelope?.version !== 2) throw new Error();
+      if (![2,3].includes(envelope?.version)) throw new Error();
+      if (envelope.version === 3 && definitionFor(registry,envelope).hash !== envelope.definitionHash) throw new Error();
       const binding = normalizeOutboxPolicyBinding(envelope.policyBinding);
       if (!selections) throw problem('AUDIT_OUTBOX_POLICY_NOT_READY');
       const selection = select(selections, binding);
       if (selection.policy.id !== binding.policyId || selection.policy.version !== binding.policyVersion) throw new Error();
-      const fields = ['deliveryId', 'occurredAt', 'kind', 'result', 'resourceId', 'sensitivity', 'bulk'];
+      const fields = require('./postgres-outbox').INTENT_FIELDS;
       const intent = Object.fromEntries(fields.filter((field) => Object.hasOwn(envelope, field)).map((field) => [field, envelope[field]]));
-      const decision = decisionFor(selection, envelope, intent);
+      const decision = decisionFor(selection, envelope, intent,envelope.version === 3 ? registry : undefined);
       if (decision.capture !== binding.capture || digest(decision) !== binding.decisionHash) throw new Error();
       return decision;
     } catch (error) {
@@ -159,7 +166,19 @@ function createPostgresOutboxPolicyResolver(options = {}) {
       throw problem('AUDIT_OUTBOX_POLICY_BINDING_INVALID');
     }
   };
-  Object.defineProperty(resolver, 'ready', { value: async () => { const next = await load(); selections = next; } });
+  Object.defineProperty(resolver, 'ready', { value: async () => {
+    if (selections !== null && typeof policyHistory.latestRevision === 'function') {
+      try {
+        const latest = await policyHistory.latestRevision(policyCredentials);
+        if (latest === loadedRevision) return;
+      } catch {
+        throw problem('AUDIT_OUTBOX_POLICY_HISTORY_UNAVAILABLE');
+      }
+    }
+    const next = await load();
+    selections = next;
+    loadedRevision = next.size;
+  } });
   RESOLVERS.add(resolver);
   return Object.freeze(resolver);
 }

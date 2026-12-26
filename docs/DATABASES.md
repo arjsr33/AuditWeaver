@@ -18,10 +18,24 @@ These baselines describe the schema/API target, not a certification of every dri
 ## MySQL
 
 ```js
+const { readFileSync } = require('node:fs');
 const mysql = require('mysql2/promise');
 const { MySqlAuditTransport, buildMySqlSchema, createAuditLogger } = require('auditweaver');
 
-const pool = mysql.createPool({ uri: process.env.AUDIT_DATABASE_URL, timezone: 'Z' });
+const pool = mysql.createPool({
+  host: process.env.AUDIT_DB_HOST, // DNS hostname matching the server certificate SAN
+  port: Number(process.env.AUDIT_DB_PORT || 3306),
+  user: process.env.AUDIT_DB_USER,
+  password: process.env.AUDIT_DB_PASSWORD,
+  database: process.env.AUDIT_DB_NAME,
+  timezone: 'Z',
+  connectTimeout: 5000,
+  ssl: {
+    ca: readFileSync(process.env.AUDIT_DB_CA_FILE, 'utf8'),
+    rejectUnauthorized: true,
+    verifyIdentity: true
+  }
+});
 // Migration/deployment principal only:
 await pool.query(buildMySqlSchema('audit_events_v2'));
 
@@ -158,7 +172,7 @@ Without `AUDIT_INTEGRATION=1`, the suite reports skips; that is not successful d
 | Destination | Server | Driver |
 | --- | --- | --- |
 | PostgreSQL | 17.12 | pg 8.23.1 |
-| MySQL | 8.0.42 | mysql2 3.24.6 |
+| MySQL | 8.0.42 | mysql2 3.27.0 |
 | MariaDB | 11.4.13 | mariadb 3.5.4 |
 | SQL Server | 16.0.4305.5 | mssql 12.7.13 |
 | MongoDB | 7.0.50 | mongodb 7.10.0 |

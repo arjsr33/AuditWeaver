@@ -281,13 +281,13 @@ test('PostgreSQL policy history applies configured transaction-local statement a
   assert.throws(() => createPostgresPolicyHistory({ pool, authorize: () => 'admin', lockTimeoutMs: -1 }), TypeError);
   const history = createPostgresPolicyHistory({ pool, authorize: () => 'admin', statementTimeoutMs: 5000, lockTimeoutMs: 2000 });
   await history.load('cred');
-  assert.equal(calls[0].sql, 'BEGIN');
+  assert.equal(calls[0].sql, 'BEGIN ISOLATION LEVEL READ COMMITTED');
   assert.match(calls[1].sql, /set_config\('statement_timeout', \$1, TRUE\), set_config\('lock_timeout', \$2, TRUE\)/u);
   assert.deepEqual(calls[1].values, ['5000ms', '2000ms']);
   assert.equal(calls.at(-1).sql, 'COMMIT');
   calls.length = 0;
   await history.activate({ revisionId: randomUUID(), expectedRevision: 0, reasonCode: 'deploy', policy: { id: 'p', version: '1', rules: [] } }, 'cred');
-  assert.equal(calls[0].sql, 'BEGIN');
+  assert.equal(calls[0].sql, 'BEGIN ISOLATION LEVEL READ COMMITTED');
   assert.match(calls[1].sql, /set_config\('statement_timeout', \$1, TRUE\), set_config\('lock_timeout', \$2, TRUE\)/u);
   assert.deepEqual(calls[1].values, ['5000ms', '2000ms']);
 });

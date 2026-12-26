@@ -1,9 +1,11 @@
 'use strict';
+const { optionsFor } = require('./options');
 
 const { types } = require('node:util');
 const { capacityReporter } = require('./frameworks/capacity');
 const { runDetachedContext } = require('./context');
-const { assertRecord, snapshotJson } = require('./validation');
+const { validateEvidenceOptions, normalizeClassification } = require('./compliance');
+const { text, assertRecord, snapshotJson } = require('./validation');
 const { projectAuditError } = require('./errors');
 const { stripQueryString } = require('./redaction');
 
@@ -27,13 +29,27 @@ function defaultResultForStatus(statusCode) {
 }
 
 function createExpressAuditMiddleware(logger, options = {}) {
+  options = optionsFor(options,['eventType', 'action', 'classification', 'severity', 'tenantId', 'metadata', 'compliance', 'retention', 'shouldLog', 'onError', 'onFailure', 'trustedContext', 'maxPending'],'Express');
   if (!logger || typeof logger.log !== 'function') {
     throw new TypeError('createExpressAuditMiddleware requires an AuditLogger instance');
+  }
+  if (options.trustedContext !== undefined) {
+    options.trustedContext=optionsFor(options.trustedContext,['context','identity'],'Express trusted context');
+    if (options.tenantId!==undefined) throw new TypeError('Trusted identity already selects the tenant');
   }
   if (options.trustedContext && (typeof options.trustedContext.context?.bind !== 'function' ||
     typeof options.trustedContext.context?.run !== 'function' || typeof options.trustedContext.identity !== 'function')) {
     throw new TypeError('Express trusted context requires a manager and authenticated identity resolver');
   }
+  for (const [key,bound] of [['eventType',150],['action',150],['tenantId',200]]) {
+    if (options[key]!==undefined) text(options[key],key,bound);
+  }
+  normalizeClassification(options.classification);
+  if (options.severity!==undefined && !['low','medium','high','critical'].includes(options.severity)) throw new TypeError('Invalid Express severity');
+  for (const key of ['compliance','retention']) {
+    if (options[key]!=null) options[key]=snapshotJson(options[key],{rejectUnsafeKeys:true,rejectUndefined:true});
+  }
+  validateEvidenceOptions(options);
   const trusted = options.trustedContext;
   const scoped = trusted?.context.bind(logger);
   for (const key of ['shouldLog', 'onError','onFailure']) {

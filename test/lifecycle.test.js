@@ -64,7 +64,7 @@ test('hold values bind separately, use a transaction advisory lock and append im
   assert.equal(Object.isFrozen(placed), true);
   assert.equal(calls.some((call) => call.sql.includes(tenantId)), false);
   assert.deepEqual(calls.find((call) => call.sql.includes('pg_advisory_xact_lock')).values, ['auditweaver:lifecycle:v1:scope.events']);
-  assert.equal(calls[0].sql, 'BEGIN');
+  assert.equal(calls[0].sql, 'BEGIN ISOLATION LEVEL READ COMMITTED');
   assert.equal(calls.at(-1).sql, 'COMMIT');
   assert.equal(calls.some((call) => /UPDATE|DELETE/u.test(call.sql)), false);
   assert.equal(releases, 1);

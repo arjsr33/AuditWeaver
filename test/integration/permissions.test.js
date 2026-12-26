@@ -105,9 +105,17 @@ for (const [name, Transport, build, driver] of [
     const database = `permissions_${suffix()}`;
     const table = 'audit_events';
     const users = ['writer', 'reader', 'maintenance'].map((kind) => ({ name: `aw_${kind[0]}_${suffix()}`, password: credential() }));
+    const dns = require('node:dns');
+    const fs = require('node:fs');
     const module = require(driver);
-    const base = { host: '127.0.0.1', port: Number(process.env[name === 'mysql' ? 'AUDIT_MYSQL_PORT' : 'AUDIT_MARIADB_PORT']),
-      user: 'root', password: process.env.AUDIT_TEST_DB_PASSWORD, timezone: 'Z', connectionLimit: 2 };
+    const mysqlSsl = name === 'mysql' && process.env.AUDIT_MYSQL_CA_FILE
+      ? { ca: fs.readFileSync(process.env.AUDIT_MYSQL_CA_FILE, 'utf8'), rejectUnauthorized: true, verifyIdentity: true }
+      : undefined;
+    const host = mysqlSsl ? (process.env.AUDIT_MYSQL_HOST || 'localhost') : '127.0.0.1';
+    if (mysqlSsl && host === 'localhost') dns.setDefaultResultOrder('ipv4first');
+    const base = { host, port: Number(process.env[name === 'mysql' ? 'AUDIT_MYSQL_PORT' : 'AUDIT_MARIADB_PORT']),
+      user: 'root', password: process.env.AUDIT_TEST_DB_PASSWORD, timezone: 'Z', connectionLimit: 2,
+      ...(name === 'mysql' ? { connectTimeout: 5000, ...(mysqlSsl ? { ssl: mysqlSsl } : {}) } : { acquireTimeout: 5000 }) };
     const admin = module.createPool(base);
     const sessions = [];
     const execute = async (pool, statement, values = []) => name === 'mysql' ? (await pool.execute(statement, values))[0] : pool.query(statement, values);
@@ -149,12 +157,13 @@ for (const [name, Transport, build, driver] of [
       assert.equal((await execute(schema, 'SELECT event_id FROM legacy_audit'))[0].event_id, 'legacy-evidence');
       await assert.rejects(execute(sessions[1], 'SELECT event_id FROM legacy_audit'), mysqlDenied);
     } finally {
-      for (const pool of sessions) await pool.end();
-      if (schema) await schema.end();
+      await Promise.allSettled(sessions.map((pool) => pool.end()));
+      if (schema) await schema.end().catch(() => {});
       try {
         await admin.query(`DROP DATABASE IF EXISTS \`${database}\``);
         for (const user of users) await admin.query(`DROP USER IF EXISTS '${user.name}'@'%'`);
-      } finally { await admin.end(); }
+      } catch { /* best-effort cleanup on authentication failure */ }
+      finally { await admin.end().catch(() => {}); }
     }
   });
 }

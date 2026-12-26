@@ -1,4 +1,5 @@
 'use strict';
+const { optionsFor } = require('./options');
 
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { types } = require('node:util');
@@ -102,8 +103,10 @@ function rejectsThenable(result) {
 }
 
 function createAuditContext() {
+  if (arguments.length) throw new TypeError("createAuditContext takes no options");
   const storage = new AsyncLocalStorage();
-  function exporter(logger, {authorize, keys}, streaming) {
+  function exporter(logger, options, streaming) {
+    const {authorize,keys}=optionsFor(options,['authorize','keys'],'Exporter');
     if (typeof authorize !== 'function' || !keys) throw new TypeError('Export requires authorization and verification keys');
     const reader = api.bind(logger);
     return async (options, write) => {
@@ -145,10 +148,12 @@ function createAuditContext() {
       return result;
     },
     current() { return requireScope(storage).context; },
-    bindArchiver(logger,{authorize,keys,destination}) {
+    bindArchiver(logger,options) {
+      const {authorize,keys,destination}=optionsFor(options,['authorize','keys','destination'],'Archiver');
       return bindArchive(exporter(logger,{authorize,keys},true),destination);
     },
-    bindDsrWriter(logger,{authorize}) {
+    bindDsrWriter(logger,options) {
+      const {authorize}=optionsFor(options,['authorize'],'DSR writer');
       return dsrWriter({authorize,current:api.current,write:api.bind(logger).log});
     },
     bindControlReporter(logger, options) {

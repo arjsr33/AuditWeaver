@@ -1,18 +1,19 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const { sourceV2,poolReadiness } = require('./readiness');
 const { types } = require('node:util');
 const { snapshotJson, deepFreeze } = require('../validation');
 const { canonicalStringify } = require('../integrity');
-const { assertSafeIdentifier, dateValue } = require('../transports/shared');
+const { assertSafeIdentifier, dateValue, guardPostgresClient } = require('../transports/shared');
 const { normalizeOutboxPolicyBinding, isOutboxPolicyAdmission, isOutboxPolicyError } = require('./policy-bound-outbox');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
-const KINDS = ['create', 'read', 'update', 'delete', 'bulk', 'authentication', 'authorization', 'permission_change', 'admin', 'export', 'share'];
-const RESULTS = ['success', 'failure', 'denied', 'error', 'unknown'];
-const INTENT_FIELDS = ['deliveryId', 'occurredAt', 'kind', 'result', 'resourceId', 'sensitivity', 'bulk'];
+const { kinds: KINDS, results: RESULTS, selectors, registeredFields, eventFacts, definitionFor, assertRegistry } = require('./event-registry');
+const { optionsFor } = require('../options');
+const INTENT_FIELDS = ['deliveryId', 'occurredAt', 'kind', 'result', 'resourceId', 'sensitivity', 'bulk', ...selectors];
 const TRANSACTION_FIELDS = ['transactionId', 'tenantId', 'actor', 'correlationId', 'intent'];
-const ENVELOPE_FIELDS = ['version', 'transactionId', 'tenantId', 'actor', 'correlationId', 'isPrimary', 'policyBinding', ...INTENT_FIELDS];
+const ENVELOPE_FIELDS = ['version', 'transactionId', 'tenantId', 'actor', 'correlationId', 'isPrimary', 'policyBinding', 'definitionHash', ...INTENT_FIELDS];
 const failures = new WeakSet();
 
 function error(code, transactionId, status = 'failed', receipts = []) {
@@ -52,8 +53,9 @@ function choice(input, values) {
   return input;
 }
 
-function prepareOutboxIntent(input) {
-  record(input, INTENT_FIELDS, ['deliveryId', 'occurredAt', 'kind', 'result']);
+function prepareOutboxIntent(input, eventRegistry) {
+  assertRegistry(eventRegistry);
+  record(input, eventRegistry ? INTENT_FIELDS : INTENT_FIELDS.filter(k=>!selectors.includes(k)), ['deliveryId', 'occurredAt', 'kind', 'result']);
   if (typeof input.occurredAt !== 'string') throw new TypeError('Outbox occurrence time requires an explicit ISO timestamp');
   const intent = {
     deliveryId: uuid(input.deliveryId), occurredAt: dateValue(input.occurredAt).toISOString(),
@@ -71,26 +73,41 @@ function prepareOutboxIntent(input) {
     if (kind === 'read' && !['confidential', 'restricted'].includes(intent.sensitivity)) throw new TypeError('Outbox read evidence requires an explicit sensitive classification');
     intent.bulk = { kind, count: input.bulk.count };
   } else if (Object.hasOwn(input, 'bulk')) throw new TypeError('Outbox bulk summary requires a bulk operation');
+  if (eventRegistry) Object.assign(intent,registeredFields(input,eventRegistry,uuid));
   return deepFreeze(intent);
 }
 
-function prepareTransaction(input) {
-  record(input, TRANSACTION_FIELDS);
-  record(input.actor, ['type', 'id']);
-  return deepFreeze({
-    transactionId: uuid(input.transactionId), tenantId: uuid(input.tenantId),
-    actor: { type: choice(input.actor.type, ['user', 'service', 'system', 'job']), id: uuid(input.actor.id) },
-    correlationId: uuid(input.correlationId), intent: prepareOutboxIntent(input.intent)
-  });
+function prepareContext(input, eventRegistry) {
+  record(input, eventRegistry?.singleTenant ? TRANSACTION_FIELDS.filter(k=>k!=='tenantId') : TRANSACTION_FIELDS);
+  if (types.isProxy(input.actor)) throw new TypeError('Invalid outbox actor');
+  const anonymous = eventRegistry && Object.getOwnPropertyDescriptor(input.actor ?? {}, 'type')?.value === 'anonymous';
+  record(input.actor, anonymous ? ['type'] : ['type','id']);
+  return {
+    transactionId: uuid(input.transactionId), tenantId: eventRegistry?.singleTenant ? null : uuid(input.tenantId),
+    actor: anonymous ? { type:'anonymous' } : { type: choice(input.actor.type, ['user','service','system','job']), id: uuid(input.actor.id) },
+    correlationId: uuid(input.correlationId)
+  };
 }
 
-function preparedEnvelope(transaction, intent, isPrimary, binding) {
-  const envelope = { version: binding ? 2 : 1, transactionId: transaction.transactionId, tenantId: transaction.tenantId,
+function prepareTransaction(input, eventRegistry) {
+  const context = prepareContext(input,eventRegistry);
+  const intent = prepareOutboxIntent(input.intent,eventRegistry);
+  eventFacts(context.actor,intent,eventRegistry);
+  return deepFreeze({ ...context, intent });
+}
+
+function preparedEnvelope(transaction, intent, isPrimary, binding, registry) {
+  const definition = intent.eventType ? definitionFor(registry,intent) : null;
+  if (transaction.actor.type === 'anonymous' && !definition?.allowAnonymous) throw new TypeError('Anonymous actor not permitted');
+  const envelope = { version: definition ? 3 : binding ? 2 : 1, transactionId: transaction.transactionId, tenantId: transaction.tenantId,
     actor: transaction.actor, correlationId: transaction.correlationId, isPrimary, ...intent,
+    ...(definition ? { definitionHash: definition.hash } : {}),
     ...(binding ? { policyBinding: normalizeOutboxPolicyBinding(binding) } : {}) };
   const content = canonicalStringify(envelope);
   const contentHash = createHash('sha256').update(`auditweaver:postgres-outbox:v${envelope.version}\0`).update(content).digest('hex');
-  return { envelope, content, contentHash, bytes: Buffer.byteLength(content) };
+  const bytes = Buffer.byteLength(content);
+  if (bytes > 4096) throw new RangeError('Outbox envelope exceeds 4096 bytes');
+  return { envelope, content, contentHash, bytes };
 }
 
 function receipt(item) {
@@ -101,18 +118,19 @@ function receiptList(items) {
   return items.map(receipt).sort((left, right) => left.deliveryId < right.deliveryId ? -1 : left.deliveryId > right.deliveryId ? 1 : 0);
 }
 
-function readStored(row, transactionId) {
+function readStored(row, transactionId, registry) {
   try {
     if (!row || typeof row.intent_json !== 'string' || row.intent_json.length > 4096 ||
       typeof row.content_hash !== 'string' || !/^[a-f0-9]{64}$/u.test(row.content_hash)) throw new Error();
-    const data = snapshotJson(JSON.parse(row.intent_json), { maxBytes: 4096, maxNodes: 64, maxDepth: 4, rejectUnsafeKeys: true });
+    const data = snapshotJson(JSON.parse(row.intent_json), { maxBytes: 4096, maxNodes: 128, maxDepth: 6, rejectUnsafeKeys: true });
     record(data, ENVELOPE_FIELDS, ['version', 'transactionId', 'tenantId', 'actor', 'correlationId', 'isPrimary', 'deliveryId', 'occurredAt', 'kind', 'result']);
-    if (![1, 2].includes(data.version) || typeof data.isPrimary !== 'boolean' ||
+    if (![1, 2, 3].includes(data.version) || typeof data.isPrimary !== 'boolean' ||
       (data.version === 1 && Object.hasOwn(data, 'policyBinding')) || (data.version === 2 && !Object.hasOwn(data, 'policyBinding'))) throw new Error();
     const { isPrimary, transactionId: storedId, tenantId, actor, correlationId } = data;
     const intent = Object.fromEntries(INTENT_FIELDS.filter((field) => Object.hasOwn(data, field)).map((field) => [field, data[field]]));
-    const transaction = prepareTransaction({ transactionId: storedId, tenantId, actor, correlationId, intent });
-    const prepared = preparedEnvelope(transaction, transaction.intent, isPrimary, data.policyBinding);
+    if (data.version === 3 && !registry) throw new Error();
+    const transaction = prepareTransaction({ transactionId: storedId, ...(data.version === 3 && registry?.singleTenant ? {} : {tenantId}), actor, correlationId, intent }, data.version === 3 ? registry : undefined);
+    const prepared = preparedEnvelope(transaction, transaction.intent, isPrimary, data.policyBinding, registry);
     if (prepared.content !== row.intent_json || prepared.contentHash !== row.content_hash ||
       row.delivery_id !== prepared.envelope.deliveryId || row.transaction_id !== transactionId ||
       row.is_primary !== isPrimary || storedId !== transactionId) throw new Error();
@@ -120,6 +138,19 @@ function readStored(row, transactionId) {
   } catch {
     throw error('AUDIT_OUTBOX_STORED_CONTENT_INVALID', transactionId, 'unknown');
   }
+}
+
+function additionalIntents(additional,eventRegistry,maxEvents) {
+    if (!Array.isArray(additional) || types.isProxy(additional) || additional.length >= maxEvents) {
+      throw new TypeError('Additional captures must be a bounded array');
+    }
+    const intents = [];
+    for (let i=0;i<additional.length;i++) {
+      const prop = Object.getOwnPropertyDescriptor(additional,String(i));
+      if (!prop?.enumerable || !Object.hasOwn(prop,'value')) throw new TypeError('Expected explicit additional intents');
+      intents.push(prepareOutboxIntent(prop.value,eventRegistry));
+    }
+    return intents;
 }
 
 function positiveLimit(value, maximum) {
@@ -136,8 +167,13 @@ function businessStatement(statement, values) {
   return { text: statement, values: safe, queryMode: 'extended' };
 }
 
-function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = 'public', maxEvents = 100, maxBytes = 262144,
-  maxStoredEvents, maxStoredBytes, statementTimeoutMs, lockTimeoutMs, policyAdmission } = {}) {
+const captureKeys = ['pool','tableName','schemaName','maxEvents','maxBytes','maxStoredEvents','maxStoredBytes',
+  'statementTimeoutMs','lockTimeoutMs','eventRegistry'];
+function createPostgresOutbox(options = {}) {
+  const { pool, tableName = 'audit_outbox', schemaName = 'public', maxEvents = 100, maxBytes = 262144,
+  maxStoredEvents, maxStoredBytes, statementTimeoutMs, lockTimeoutMs, policyAdmission, eventRegistry } =
+    optionsFor(options, [...captureKeys,'policyAdmission'],'PostgreSQL outbox');
+  assertRegistry(eventRegistry);
   if (!pool || typeof pool.connect !== 'function') throw new TypeError('PostgreSQL outbox requires a dedicated pg pool interface');
   assertSafeIdentifier(tableName, 'tableName');
   assertSafeIdentifier(schemaName, 'schemaName');
@@ -150,7 +186,8 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
   if (policyAdmission !== undefined && !isOutboxPolicyAdmission(policyAdmission)) throw new TypeError('Outbox policy admission must come from the policy binding factory');
   const capacityLimited = maxStoredEvents !== undefined || maxStoredBytes !== undefined;
   const table = `"${schemaName}"."${tableName}"`;
-  const selectRows = `SELECT delivery_id, transaction_id, is_primary, content_hash, intent_json FROM ${table}`;
+  const queueTable = `"${schemaName}"."${tableName}_queue"`;
+  const selectRows = `SELECT delivery_id, transaction_id, is_primary, content_hash, LEFT(intent_json,4097) AS intent_json FROM ${table}`;
   const timeoutExpressions = [];
   const timeoutValues = [];
   for (const [setting, value] of [['statement_timeout', statementTimeoutMs], ['lock_timeout', lockTimeoutMs]]) {
@@ -161,11 +198,11 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
   }
   const timeoutStatement = timeoutExpressions.length ? `SELECT ${timeoutExpressions.join(', ')}` : null;
 
-  async function admissionFor(transaction) {
+  async function admissionFor(transaction, deferred = false) {
     if (!policyAdmission) return null;
     try {
-      const admission = await policyAdmission.begin(transaction);
-      normalizeOutboxPolicyBinding(admission.primaryBinding);
+      const admission = await policyAdmission.begin(transaction, deferred);
+      if (!deferred) normalizeOutboxPolicyBinding(admission.primaryBinding);
       return admission;
     } catch { throw error('AUDIT_OUTBOX_POLICY_REJECTED', transaction.transactionId); }
   }
@@ -187,7 +224,17 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
 
   async function insert(client, prepared) {
     const event = prepared.envelope;
-    const result = await client.query(`INSERT INTO ${table} (delivery_id, transaction_id, is_primary, content_hash, intent_json) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING delivery_id`,
+    // Atomically insert into audit_outbox and audit_outbox_queue in one checked statement
+    // without requiring SELECT on audit_outbox_queue (preserving INSERT-only producer grants).
+    // Rejects pre-existing queue conflicts and never strands a capture if triggers drift.
+    const result = await client.query(`WITH inserted AS (
+        INSERT INTO ${table} (delivery_id, transaction_id, is_primary, content_hash, intent_json)
+        VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING delivery_id, capture_order
+      ), queued AS (
+        INSERT INTO ${queueTable} (delivery_id, capture_order)
+        SELECT delivery_id, capture_order FROM inserted
+      )
+      SELECT delivery_id FROM inserted`,
       [event.deliveryId, event.transactionId, event.isPrimary, prepared.contentHash, prepared.content]);
     if (result?.rowCount === 1) return true;
     if (result?.rowCount !== 0) throw error('AUDIT_OUTBOX_CAPTURE_UNACKNOWLEDGED', event.transactionId, 'unknown');
@@ -196,7 +243,7 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
     if (!Array.isArray(duplicate?.rows)) throw error('AUDIT_OUTBOX_CAPTURE_UNACKNOWLEDGED', event.transactionId, 'unknown');
     const sameId = duplicate.rows.find((row) => row.delivery_id === event.deliveryId);
     if (!sameId || sameId.transaction_id !== event.transactionId) throw error('AUDIT_OUTBOX_IDENTITY_MISMATCH', event.transactionId);
-    const existing = readStored(sameId, event.transactionId);
+    const existing = readStored(sameId, event.transactionId, eventRegistry);
     if (existing.contentHash !== prepared.contentHash || existing.content !== prepared.content) {
       throw error('AUDIT_OUTBOX_IDENTITY_MISMATCH', event.transactionId);
     }
@@ -207,37 +254,70 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
     const result = await client.query(`${selectRows} WHERE transaction_id = $1 ORDER BY delivery_id LIMIT 1001`, [transaction.transactionId]);
     if (!Array.isArray(result?.rows) || result.rows.length > 1000) throw error('AUDIT_OUTBOX_RECONCILIATION_FAILED', transaction.transactionId, 'unknown');
     if (!result.rows.length) return null;
-    const rows = result.rows.map((row) => readStored(row, transaction.transactionId));
+    const rows = result.rows.map((row) => readStored(row, transaction.transactionId, eventRegistry));
     if (rows.some(({ envelope }) => envelope.tenantId !== transaction.tenantId ||
       envelope.actor.type !== transaction.actor.type || envelope.actor.id !== transaction.actor.id ||
       envelope.correlationId !== transaction.correlationId)) {
       throw error('AUDIT_OUTBOX_STORED_CONTENT_INVALID', transaction.transactionId, 'unknown');
     }
     const roots = rows.filter((row) => row.envelope.isPrimary);
+    if (roots.length === 1 && typeof expected === 'function') expected = expected(roots[0].envelope);
     if (roots.length !== 1 || roots[0].contentHash !== expected.contentHash || roots[0].content !== expected.content) {
       throw error('AUDIT_OUTBOX_IDENTITY_MISMATCH', transaction.transactionId);
     }
     return receiptList(rows);
   }
 
-  return Object.freeze({
-    async transaction(input, work, {signal}={}) {
-      const transaction = prepareTransaction(input);
+  // Only the result and generated references are deferred. The stable request
+  // identity and the selected definition are known before the callback runs.
+  const lateFields = ['result','resourceId','reasonCode','consumerRequest'];
+  function afterContext(input) {
+    if (!eventRegistry) throw new TypeError('transactionAfter requires an eventRegistry');
+    const context = prepareContext(input,eventRegistry);
+    record(input.intent,INTENT_FIELDS.filter(k=>!lateFields.includes(k)),['deliveryId','occurredAt','kind','eventType','definitionVersion']);
+    const intent = snapshotJson(input.intent,{maxBytes:4096,maxDepth:4,maxNodes:32,rejectUnsafeKeys:true});
+    const d = definitionFor(eventRegistry,intent);
+    if (d.kind !== intent.kind || (context.actor.type === 'anonymous' && !d.allowAnonymous) ||
+      Boolean(d.subjectType) !== Object.hasOwn(intent,'subjectId')) throw new TypeError('Invalid deferred primary facts');
+    uuid(intent.deliveryId);
+    if (Object.hasOwn(intent,'subjectId')) uuid(intent.subjectId);
+    if (Object.hasOwn(intent,'requestId')) uuid(intent.requestId);
+    const {deliveryId,occurredAt,kind,sensitivity,bulk} = intent;
+    prepareOutboxIntent({ deliveryId,occurredAt,kind,result:'unknown',...(sensitivity !== undefined ? {sensitivity}:{}),
+      ...(bulk !== undefined ? {bulk}:{}) });
+    return deepFreeze({ ...context,intent });
+  }
+
+  function finishAfter(transaction, admission, outcome) {
+    record(outcome,lateFields,['result']);
+    const intent = prepareOutboxIntent({...transaction.intent,...outcome},eventRegistry);
+    return preparedEnvelope(transaction,intent,true,admission?.bind(intent),eventRegistry);
+  }
+
+  function replayAfter(transaction, admission) {
+    return saved => finishAfter(transaction,admission,
+      Object.fromEntries(lateFields.filter(key=>Object.hasOwn(saved,key)).map(key=>[key,saved[key]])));
+  }
+
+  async function execute(input, work, config, after) {
+      const {signal} = optionsFor(config ?? {},['signal'],'Transaction');
+      const transaction = after ? afterContext(input) : prepareTransaction(input,eventRegistry);
       if (signal!==undefined && !(signal instanceof AbortSignal)) throw new TypeError('Outbox cancellation requires an AbortSignal');
       const checkCancelled = () => { if (signal?.aborted) throw error('AUDIT_OUTBOX_CANCELLED',transaction.transactionId); };
       checkCancelled();
       if (typeof work !== 'function') throw new TypeError('Outbox transaction work must be a function');
-      const admission = await admissionFor(transaction);
-      const primary = preparedEnvelope(transaction, transaction.intent, true, admission?.primaryBinding);
-      if (primary.bytes > maxBytes) throw error('AUDIT_OUTBOX_CAPACITY_EXCEEDED', transaction.transactionId);
+      const admission = await admissionFor(transaction,after);
+      const primary = after ? null : preparedEnvelope(transaction, transaction.intent, true, admission?.primaryBinding,eventRegistry);
+      if (primary && primary.bytes > maxBytes) throw error('AUDIT_OUTBOX_CAPACITY_EXCEEDED', transaction.transactionId);
       let client;
       try { client = await pool.connect(); } catch { throw error('AUDIT_OUTBOX_CONNECTION_FAILED', transaction.transactionId); }
       let begun = false;
       let destroyed = false;
+      const unguard = guardPostgresClient(client, () => { destroyed = true; });
       let commitSent = false;
       let acknowledged = false;
-      const prepared = [primary];
-      const scope = { active: false, failure: null, tail: Promise.resolve(), bytes: primary.bytes, count: 1, queries: 0 };
+      const prepared = primary ? [primary] : [];
+      const scope = { active: false, failure: null, tail: Promise.resolve(), bytes: primary?.bytes ?? 0, count: 1, queries: 0 };
       const fail = (failure) => {
         const sanitized = failures.has(failure) ? failure : error(isOutboxPolicyError(failure) ?
           'AUDIT_OUTBOX_POLICY_REJECTED' : 'AUDIT_OUTBOX_STATEMENT_FAILED', transaction.transactionId);
@@ -255,7 +335,7 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
         return running;
       };
       const perform = async () => { try {
-        const begin = await client.query('BEGIN');
+        const begin = await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
         if (begin?.command !== 'BEGIN') throw error('AUDIT_OUTBOX_BEGIN_UNKNOWN', transaction.transactionId, 'unknown');
         begun = true;
         checkCancelled();
@@ -263,10 +343,17 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
         // This real database lock covers the admission check and all admitted writes.
         // Every writer must use the same configured quota; external bypasses remain host-owned.
         if (capacityLimited) await client.query(`LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE`);
-        const inserted = await insert(client, primary);
-        if (!inserted) {
-          const receipts = await committedRows(client, transaction, primary);
+        let receipts;
+        if (after) {
+          // Serialize competing retries without persisting a fake intent. A
+          // concurrent legacy writer is still fenced by the primary index.
+          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',[table + ':' + transaction.transactionId]);
+          receipts = await committedRows(client,transaction,replayAfter(transaction,admission));
+        } else if (!await insert(client, primary)) {
+          receipts = await committedRows(client, transaction, primary);
           if (!receipts) throw error('AUDIT_OUTBOX_RECONCILIATION_FAILED', transaction.transactionId, 'unknown');
+        }
+        if (receipts) {
           const rollback = await client.query('ROLLBACK');
           begun = false;
           if (rollback?.command !== 'ROLLBACK') throw error('AUDIT_OUTBOX_ROLLBACK_UNKNOWN', transaction.transactionId, 'unknown');
@@ -290,8 +377,8 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
             if (!scope.active) return rejected(error('AUDIT_OUTBOX_SCOPE_CLOSED', transaction.transactionId));
             let item;
             try {
-              const intent = prepareOutboxIntent(inputIntent);
-              item = preparedEnvelope(transaction, intent, false, admission?.bind(intent));
+              const intent = prepareOutboxIntent(inputIntent,eventRegistry);
+              item = preparedEnvelope(transaction, intent, false, admission?.bind(intent),eventRegistry);
               if (++scope.count > maxEvents || (scope.bytes += item.bytes) > maxBytes) throw error('AUDIT_OUTBOX_CAPACITY_EXCEEDED', transaction.transactionId);
             } catch (failure) { return rejected(fail(failure)); }
             return schedule(async () => {
@@ -323,6 +410,16 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
         await scope.tail;
         if (scope.failure) throw scope.failure;
         checkCancelled();
+        if (after) {
+          record(value,['outcome','value'],['outcome']);
+          const item = finishAfter(transaction,admission,value.outcome);
+          if (scope.bytes + item.bytes > maxBytes) throw error('AUDIT_OUTBOX_CAPACITY_EXCEEDED',transaction.transactionId);
+          if (!await insert(client,item)) throw error('AUDIT_OUTBOX_IDENTITY_MISMATCH',transaction.transactionId);
+          prepared.unshift(item);
+          await enforceCapacity(client, transaction.transactionId);
+          value = value.value;
+        }
+        checkCancelled();
         commitSent = true;
         const committed = await client.query('COMMIT');
         if (committed?.command !== 'COMMIT') throw error('AUDIT_OUTBOX_COMMIT_UNKNOWN', transaction.transactionId, 'unknown', receiptList(prepared));
@@ -347,6 +444,7 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
             throw error('AUDIT_OUTBOX_ROLLBACK_UNKNOWN', transaction.transactionId, 'unknown');
           }
         } else destroyed = true;
+        if (isOutboxPolicyError(failure)) throw error('AUDIT_OUTBOX_POLICY_REJECTED',transaction.transactionId);
         throw failures.has(failure) ? failure : error('AUDIT_OUTBOX_TRANSACTION_FAILED', transaction.transactionId);
       } };
       let result;
@@ -355,19 +453,23 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
       scope.active = false;
       try { client.release(destroyed); }
       catch { failure ??= error('AUDIT_OUTBOX_RELEASE_FAILED', transaction.transactionId, acknowledged ? 'committed' : 'unknown', receiptList(prepared)); }
+      finally { unguard(); }
       if (failure) throw failure;
       return result;
-    },
-    async reconcile(input) {
-      const transaction = prepareTransaction(input);
-      const admission = await admissionFor(transaction);
-      const primary = preparedEnvelope(transaction, transaction.intent, true, admission?.primaryBinding);
+  }
+
+  async function observe(input,after) {
+      const transaction = after ? afterContext(input) : prepareTransaction(input,eventRegistry);
+      const admission = await admissionFor(transaction,after);
+      const primary = after ? replayAfter(transaction,admission) : preparedEnvelope(transaction, transaction.intent, true, admission?.primaryBinding,eventRegistry);
       let client;
       let destroyed = false;
+      let unguard = () => {};
       let result;
       let failure;
       try {
         client = await pool.connect();
+        unguard = guardPostgresClient(client, () => { destroyed = true; });
         const receipts = await committedRows(client, transaction, primary);
         result = deepFreeze({ status: receipts ? 'committed' : 'not_observed', transactionId: transaction.transactionId, receipts: receipts ?? [] });
       } catch (problem) {
@@ -377,10 +479,65 @@ function createPostgresOutbox({ pool, tableName = 'audit_outbox', schemaName = '
       if (client) {
         try { client.release(destroyed); }
         catch { failure ??= error('AUDIT_OUTBOX_RELEASE_FAILED', transaction.transactionId, 'unknown'); }
+        finally { unguard(); }
       }
       if (failure) throw failure;
       return result;
+  }
+
+  // A SAVEPOINT can only be established inside a transaction. The caller
+  // supplies a pinned PostgreSQL client and retains full transaction ownership.
+  async function captureInTransaction(client,input,additional = []) {
+    if (!client || client === pool || typeof client.query !== 'function' || 'totalCount' in client) {
+      throw new TypeError('A dedicated PostgreSQL transaction client is required');
     }
+    if (timeoutStatement) throw new TypeError('Set transaction-local timeouts on the application-owned client');
+    const tx = prepareTransaction(input,eventRegistry);
+    const intents = [tx.intent,...additionalIntents(additional,eventRegistry,maxEvents)];
+    const admission = await admissionFor(tx);
+    let active = false;
+    try {
+      const items = intents.map((intent,i)=>preparedEnvelope(tx,intent,i===0,
+        i===0 ? admission?.primaryBinding : admission?.bind(intent),eventRegistry));
+      if (items.reduce((sum,e)=>sum+e.bytes,0)>maxBytes) throw error('AUDIT_OUTBOX_CAPACITY_EXCEEDED',tx.transactionId);
+      if ((await client.query('SAVEPOINT auditweaver_capture'))?.command !== 'SAVEPOINT') throw new Error();
+      active = true;
+      if (capacityLimited) {
+        if ((await client.query('SHOW transaction_isolation')).rows[0]?.transaction_isolation !== 'read committed') {
+          throw error('AUDIT_OUTBOX_CAPACITY_UNKNOWN',tx.transactionId,'unknown');
+        }
+        await client.query(`LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE`);
+      }
+      for (const item of items) {
+        if (!await insert(client,item)) throw error('AUDIT_OUTBOX_DUPLICATE_EXTERNAL',tx.transactionId);
+      }
+      await enforceCapacity(client,tx.transactionId);
+      if ((await client.query('RELEASE SAVEPOINT auditweaver_capture'))?.command !== 'RELEASE') throw new Error();
+      active = false;
+      return deepFreeze({status:'provisional',transactionId:tx.transactionId,
+        receipts:receiptList(items).map(item=>({...item,status:'provisional'}))});
+    } catch (caught) {
+      if (active) {
+        try {
+          await client.query('ROLLBACK TO SAVEPOINT auditweaver_capture');
+          await client.query('RELEASE SAVEPOINT auditweaver_capture');
+        } catch { throw error('AUDIT_OUTBOX_ROLLBACK_UNKNOWN',tx.transactionId,'unknown'); }
+      }
+      if (isOutboxPolicyError(caught)) throw error('AUDIT_OUTBOX_POLICY_REJECTED',tx.transactionId);
+      throw failures.has(caught) ? caught : error('AUDIT_OUTBOX_EXTERNAL_CAPTURE_FAILED',tx.transactionId,'unknown');
+    }
+  }
+
+  return Object.freeze({
+    async health() {
+      const {reachable,captureReady}=await poolReadiness(pool,{schemaName,outboxTableName:tableName,capacityLimited});
+      return Object.freeze({reachable,captureReady,ready:captureReady});
+    },
+    transaction: (input,work,options)=>execute(input,work,options,false),
+    transactionAfter: (input,work,options)=>execute(input,work,options,true),
+    captureInTransaction,
+    reconcile: input=>observe(input,false),
+    reconcileAfter: input=>observe(input,true)
   });
 }
 
@@ -388,15 +545,44 @@ function buildPostgresOutboxSchema(tableName = 'audit_outbox', schemaName = 'pub
   assertSafeIdentifier(tableName, 'tableName');
   assertSafeIdentifier(schemaName, 'schemaName');
   const table = `"${schemaName}"."${tableName}"`;
+  const queue = `"${schemaName}"."${tableName}_queue"`;
+  const enqueueFn = `"${schemaName}"."${tableName}_enqueue"`;
+  const immutableFn = `"${schemaName}"."${tableName}_deny_mutation"`;
   return `CREATE TABLE IF NOT EXISTS ${table} (
   delivery_id UUID NOT NULL PRIMARY KEY,
+  ${sourceV2.join(',\n  ')},
   transaction_id UUID NOT NULL,
   is_primary BOOLEAN NOT NULL,
   content_hash CHAR(64) COLLATE "C" NOT NULL CHECK (content_hash ~ '^[0-9a-f]{64}$'),
   intent_json TEXT NOT NULL CHECK (json_typeof(intent_json::json) = 'object')
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "${tableName}_primary_tx" ON ${table} (transaction_id) WHERE is_primary = TRUE;
-CREATE INDEX IF NOT EXISTS "${tableName}_transaction" ON ${table} (transaction_id, delivery_id);`;
+CREATE INDEX IF NOT EXISTS "${tableName}_transaction" ON ${table} (transaction_id, delivery_id);
+CREATE TABLE IF NOT EXISTS ${queue} (
+  delivery_id UUID NOT NULL PRIMARY KEY,
+  capture_order BIGINT NOT NULL UNIQUE
+) WITH (autovacuum_vacuum_scale_factor = 0.05, autovacuum_vacuum_threshold = 50);
+CREATE OR REPLACE FUNCTION ${enqueueFn}() RETURNS trigger LANGUAGE plpgsql AS $body$
+BEGIN
+  INSERT INTO ${queue} (delivery_id, capture_order) VALUES (NEW.delivery_id, NEW.capture_order) ON CONFLICT DO NOTHING;
+  RETURN NEW;
+END;
+$body$;
+DO $body$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = '${table}'::regclass AND tgname = '${tableName}_enqueue_trg') THEN
+    CREATE TRIGGER "${tableName}_enqueue_trg" AFTER INSERT ON ${table}
+      FOR EACH ROW EXECUTE FUNCTION ${enqueueFn}();
+  END IF;
+END $body$;
+CREATE OR REPLACE FUNCTION ${immutableFn}() RETURNS trigger LANGUAGE plpgsql AS $body$
+BEGIN RAISE EXCEPTION 'Audit outbox records are immutable'; END;
+$body$;
+DO $body$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = '${table}'::regclass AND tgname = '${tableName}_immutable') THEN
+    CREATE TRIGGER "${tableName}_immutable" BEFORE UPDATE ON ${table}
+      FOR EACH ROW EXECUTE FUNCTION ${immutableFn}();
+  END IF;
+END $body$;`;
 }
 
-module.exports = { prepareOutboxIntent, createPostgresOutbox, buildPostgresOutboxSchema };
+module.exports = { additionalIntents, prepareTransaction, preparedEnvelope, readStored, captureKeys, INTENT_FIELDS, prepareOutboxIntent, createPostgresOutbox, buildPostgresOutboxSchema };

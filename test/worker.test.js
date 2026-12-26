@@ -45,7 +45,7 @@ test('worker applies optional statementTimeoutMs and lockTimeoutMs transaction-l
     ...options({ async connect() {
       return { async query(sql, values) {
         calls.push({ sql, values });
-        if (sql === 'BEGIN') return { command: 'BEGIN' };
+        if (sql === 'BEGIN' || sql === 'BEGIN ISOLATION LEVEL READ COMMITTED') return { command: 'BEGIN' };
         if (sql === 'COMMIT') return { command: 'COMMIT' };
         return { rows: [], rowCount: 0 };
       }, release() {} };
@@ -54,7 +54,7 @@ test('worker applies optional statementTimeoutMs and lockTimeoutMs transaction-l
   });
   const result = await worker.runOnce();
   assert.equal(result.unknown, 0);
-  assert.equal(calls[0].sql, 'BEGIN');
+  assert.equal(calls[0].sql, 'BEGIN ISOLATION LEVEL READ COMMITTED');
   assert.match(calls[1].sql, /set_config\('statement_timeout', \$1, TRUE\), set_config\('lock_timeout', \$2, TRUE\)/u);
   assert.deepEqual(calls[1].values, ['5000ms', '2000ms']);
   await worker.close();

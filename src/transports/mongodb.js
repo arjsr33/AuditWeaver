@@ -1,10 +1,12 @@
 'use strict';
+const { optionsFor } = require('../options');
 
 const { FILTER_FIELDS, dateValue, validateFilters, eventColumns, readEnvelope } = require('./shared');
 const { addStorageMetadata } = require('./metadata');
 
 class MongoDbAuditTransport {
-  constructor({ collection } = {}) {
+  constructor(options = {}) {
+  const { collection } = optionsFor(options,['collection'],'MongoDB transport');
     if (!collection || !['insertOne', 'find', 'deleteMany'].every((name) => typeof collection[name] === 'function')) {
       throw new TypeError('MongoDbAuditTransport requires a MongoDB collection');
     }

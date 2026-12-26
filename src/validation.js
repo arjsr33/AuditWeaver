@@ -16,12 +16,13 @@ function text(value, label, max = 256, optional = false) {
 }
 
 // Inspect descriptors so getters and application-controlled toJSON are never invoked.
-function snapshotJson(value, { maxBytes = 262144, maxDepth = 32, maxNodes = 20000, rejectUnsafeKeys = false } = {}) {
+function snapshotJson(value, { maxBytes = 262144, maxDepth = 32, maxNodes = 20000, rejectUnsafeKeys = false, rejectUndefined = false } = {}) {
   const seen = new Set();
   let nodes = 0;
   let bytes = 0;
   function visit(item, depth) {
     if (++nodes > maxNodes || depth > maxDepth) throw new RangeError('Audit input is too complex');
+    if (item === undefined && rejectUndefined) throw new TypeError('Undefined configuration value');
     if (item === undefined) return undefined;
     if (item === null || typeof item === 'boolean') return item;
     if (typeof item === 'number') {

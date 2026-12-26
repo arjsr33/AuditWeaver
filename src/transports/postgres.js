@@ -1,4 +1,6 @@
 'use strict';
+const { bindRows } = require('./postgres-values');
+const { optionsFor } = require('../options');
 
 const { FILTER_FIELDS, assertSafeIdentifier, dateValue, validateFilters, eventColumns, readEnvelope } = require('./shared');
 const { addStorageMetadata } = require('./metadata');
@@ -6,8 +8,21 @@ const { addStorageMetadata } = require('./metadata');
 const COLUMNS = ['event_id', 'stream_id', 'sequence_number', 'event_type', 'classification', 'service_name',
   'actor_id', 'subject_id', 'tenant_id', 'created_at', 'retention_until', 'legal_hold', 'event_json'];
 
+// Internal to this adapter and the same-database worker. Both use the same
+// column checks, date serialization and acknowledgement requirements.
+async function appendPostgresEvents(client, qualifiedTable, events) {
+  const { sql, values } = bindRows(events.map(event => {
+    const columns = eventColumns(event);
+    return COLUMNS.map(name => name === 'created_at' || name === 'retention_until' ? columns[name].toISOString() : columns[name]);
+  }));
+  const result = await client.query(
+    `INSERT INTO ${qualifiedTable} (${COLUMNS.map(name => `"${name}"`).join(', ')}) VALUES ${sql}`, values);
+  if (result?.rowCount !== events.length) throw new Error('Audit append was not acknowledged for every row');
+}
+
 class PostgresAuditTransport {
-  constructor({ client, tableName = 'audit_events', schemaName = 'public' } = {}) {
+  constructor(options = {}) {
+  const { client, tableName = 'audit_events', schemaName = 'public' } = optionsFor(options,['client', 'tableName', 'schemaName'],'PostgreSQL transport');
     if (!client || typeof client.query !== 'function') throw new TypeError('PostgresAuditTransport requires a pg client or pool with query(sql, values)');
     this.client = client;
     this.tableName = assertSafeIdentifier(tableName, 'tableName');
@@ -18,11 +33,11 @@ class PostgresAuditTransport {
   async health() {
     try {
       const result = await this.client.query(
-        "SELECT c.oid, has_table_privilege(c.oid, 'SELECT') AS readable, has_table_privilege(c.oid, 'INSERT') AS writable " +
+        "SELECT c.oid, has_schema_privilege(n.oid, 'USAGE') AS usable, has_table_privilege(c.oid, 'SELECT') AS readable, has_table_privilege(c.oid, 'INSERT') AS writable " +
         'FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace ' +
-        "WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r'", [this.schemaName, this.tableName]);
+        "WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind IN ('r','p')", [this.schemaName, this.tableName]);
       const relation = result.rows[0];
-      if (!relation) return Object.freeze({reachable:true,tablePresent:false,ready:false});
+      if (!relation) return Object.freeze({reachable:true,tablePresent:false,ready:false,readReady:false,writeReady:false});
       const fields = await this.client.query('SELECT attname FROM pg_catalog.pg_attribute WHERE attrelid=$1 AND attnum>0 AND NOT attisdropped', [relation.oid]);
       const columns = new Set(fields.rows.map(row=>row.attname));
       const missingColumns = Object.freeze(COLUMNS.filter(name=>!columns.has(name)));
@@ -35,17 +50,15 @@ class PostgresAuditTransport {
       const uniqueKeys = indexes.rows.map(row=>row.names.join(','));
       const identityKeys = uniqueKeys.includes('event_id') && uniqueKeys.includes('stream_id,sequence_number');
       const readable = relation.readable===true, writable=relation.writable===true;
+      const compatible = relation.usable === true && identityKeys && !missingColumns.length;
       return Object.freeze({reachable:true,tablePresent:true,readable,writable,missingColumns,identityKeys,
-        ready:readable && writable && identityKeys && !missingColumns.length});
-    } catch { return Object.freeze({reachable:false,ready:false}); }
+        readReady:compatible && readable, writeReady:compatible && writable,
+        ready:compatible && readable && writable});
+    } catch { return Object.freeze({reachable:false,ready:false,readReady:false,writeReady:false}); }
   }
 
   async append(event) {
-    const columns = eventColumns(event);
-    const values = COLUMNS.map((name) => name === 'created_at' || name === 'retention_until' ? columns[name].toISOString() : columns[name]);
-    const result = await this.client.query(
-      `INSERT INTO ${this.qualifiedTable} (${COLUMNS.map((name) => `"${name}"`).join(', ')}) VALUES (${values.map((_, index) => `$${index + 1}`).join(', ')})`, values);
-    if (result?.rowCount !== 1) throw new Error('Audit append was not acknowledged as one inserted row');
+    await appendPostgresEvents(this.client, this.qualifiedTable, [event]);
   }
 
   async query(filters = {}) {
@@ -84,10 +97,10 @@ function buildPostgresSchema(tableName = 'audit_events', schemaName = 'public') 
   assertSafeIdentifier(schemaName, 'schemaName');
   const name = `"${schemaName}"."${tableName}"`;
   const indexes = [
-    ['created', 'created_at, event_id'], ['event_type', 'event_type, created_at'],
-    ['classification', 'classification, created_at'], ['actor', 'actor_id, created_at'],
-    ['subject', 'subject_id, created_at'], ['tenant', 'tenant_id, created_at'],
-    ['service', 'service_name, created_at'], ['retention', 'legal_hold, retention_until']
+    ['created', '(created_at, event_id)'], ['event_type', '(event_type, created_at)'],
+    ['classification', '(classification, created_at)'], ['actor', '(actor_id, created_at) WHERE actor_id IS NOT NULL'],
+    ['subject', '(subject_id, created_at) WHERE subject_id IS NOT NULL'], ['tenant', '(tenant_id, created_at) WHERE tenant_id IS NOT NULL'],
+    ['service', '(service_name, created_at)'], ['retention', '(legal_hold, retention_until, tenant_id, created_at) WHERE legal_hold = FALSE']
   ];
   return `CREATE TABLE IF NOT EXISTS ${name} (
   event_id VARCHAR(255) COLLATE "C" NOT NULL PRIMARY KEY,
@@ -105,8 +118,8 @@ function buildPostgresSchema(tableName = 'audit_events', schemaName = 'public') 
   event_json TEXT NOT NULL CHECK (json_typeof(event_json::json) = 'object'),
   UNIQUE (stream_id, sequence_number)
 );
-${indexes.map(([suffix, columns]) => `CREATE INDEX IF NOT EXISTS "${tableName}_idx_${suffix}" ON ${name} (${columns});`).join('\n')}`;
+${indexes.map(([suffix, clause]) => `CREATE INDEX IF NOT EXISTS "${tableName}_idx_${suffix}" ON ${name} ${clause};`).join('\n')}`;
 }
 
 addStorageMetadata(PostgresAuditTransport, 'postgres');
-module.exports = { PostgresAuditTransport, buildPostgresSchema };
+module.exports = { PostgresAuditTransport, buildPostgresSchema, appendPostgresEvents };

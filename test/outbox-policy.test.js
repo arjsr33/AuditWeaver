@@ -35,15 +35,15 @@ function fakePool() {
   return { state, pool: { async connect() {
     state.connects++; let rows; let business;
     return { async query(sql, values = []) {
-      if (sql === 'BEGIN') { rows = new Map(state.rows); business = state.business; return { command: 'BEGIN' }; }
+      if (sql === 'BEGIN' || sql === 'BEGIN ISOLATION LEVEL READ COMMITTED') { rows = new Map(state.rows); business = state.business; return { command: 'BEGIN' }; }
       if (sql === 'ROLLBACK') { rows = null; return { command: 'ROLLBACK' }; }
       if (sql === 'COMMIT') { state.rows = rows; state.business = business; return { command: 'COMMIT' }; }
       if (typeof sql === 'object') { business++; return { command: 'SELECT', rows: [] }; }
-      if (sql.startsWith('INSERT')) {
+      if (sql.includes('INSERT INTO')) {
         const [delivery_id, transaction_id, is_primary, content_hash, intent_json] = values;
         if (rows.has(delivery_id)) return { rowCount: 0, rows: [] };
         rows.set(delivery_id, { delivery_id, transaction_id, is_primary, content_hash, intent_json });
-        return { rowCount: 1, rows: [{ delivery_id }] };
+        return { rowCount: 1, rows: [{ delivery_id, queued_id: delivery_id }] };
       }
       if (sql.startsWith('SELECT')) {
         const visible = rows ?? state.rows;

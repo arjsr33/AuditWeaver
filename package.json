@@ -1,6 +1,6 @@
 {
   "name": "auditweaver",
-  "version": "0.0.3",
+  "version": "0.1.0",
   "description": "Privacy-aware, verifiable audit events for Node.js with PostgreSQL, MySQL, MariaDB, MSSQL and MongoDB transports.",
   "license": "MIT",
   "author": "Arjun K",
@@ -80,7 +80,7 @@
     "mariadb": "3.5.4",
     "mongodb": "7.10.0",
     "mssql": "12.7.13",
-    "mysql2": "3.24.6",
+    "mysql2": "3.27.0",
     "pg": "8.23.1",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2",

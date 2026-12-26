@@ -215,7 +215,7 @@ test('PostgreSQL worker: an expired owner cannot append or overwrite a newer dur
       const index = ++connections;
       return { async query(statement, values) {
         const result = await client.query(statement, values);
-        if (statement === 'BEGIN' && index === 2) { entered(); await gate; }
+        if (statement.startsWith('BEGIN') && index === 2) { entered(); await gate; }
         return result;
       }, release(destroyed) { client.release(destroyed); } };
     } };
@@ -252,7 +252,9 @@ test('PostgreSQL worker: an expired owner cannot append or overwrite a newer dur
 
 test('PostgreSQL worker: source/prepared tampering and elapsed budgets quarantine before append', options, async () => fixture(async (f) => {
   const [source] = await f.seed();
+  await f.pool.query(`ALTER TABLE ${f.table('outbox')} DISABLE TRIGGER "outbox_immutable"`);
   await f.pool.query(`UPDATE ${f.table('outbox')} SET content_hash = $2 WHERE delivery_id = $1`, [source.intent.deliveryId, '0'.repeat(64)]);
+  await f.pool.query(`ALTER TABLE ${f.table('outbox')} ENABLE TRIGGER "outbox_immutable"`);
   const sourceResult = await f.worker().runOnce();
   assert.equal(sourceResult.quarantined, 1);
   assert.equal(sourceResult.receipts[0].code, 'AUDIT_WORKER_SOURCE_INVALID');
@@ -297,8 +299,140 @@ test('PostgreSQL worker: byte limits stop a batch and corrupted signed stream he
   await assert.rejects(worker.reconcile(last.eventId), { code: 'AUDIT_WORKER_IDENTITY_MISMATCH' });
   await f.seed();
   const stopped = await worker.runOnce();
-  assert.equal(stopped.quarantined, 1);
-  assert.equal(stopped.receipts[0].code, 'AUDIT_WORKER_STREAM_INVALID');
+  assert.equal(stopped.succeeded, 0);
+  assert.equal(stopped.quarantined, 0);
+  assert.equal(stopped.unknown, 1);
+  assert.equal((await worker.health()).ready, false);
   assert.equal((await f.transport.query()).length, 4);
   assert.equal(Number((await f.pool.query(`SELECT sequence_number FROM ${f.table('outbox_streams')}`)).rows[0].sequence_number), 4);
+}));
+
+test('PostgreSQL worker: partial receipt update rolls back the entire group and retries independently', options, async () => fixture(async f => {
+  const requests = await f.seed(4);
+  const badId = requests[1].intent.deliveryId;
+  // Simulate a deployment rule suppressing one receipt after the append and head update.
+  await f.pool.query(`CREATE FUNCTION ${f.table('skip_one')}() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.status = 'succeeded' AND NEW.delivery_id = '${badId}' THEN RETURN NULL; END IF; RETURN NEW; END $$;
+    CREATE TRIGGER skip_one BEFORE UPDATE ON ${f.table('outbox_progress')} FOR EACH ROW EXECUTE FUNCTION ${f.table('skip_one')}()`);
+  const first = await f.worker({ maxAttempts: 2 }).runOnce();
+  assert.equal(first.retried, 4);
+  assert.equal(first.succeeded + first.unknown + first.quarantined, 0);
+  assert.equal((await f.transport.query()).length, 0);
+  assert.equal((await f.pool.query(`SELECT * FROM ${f.table('outbox_streams')}`)).rowCount, 0);
+  const pending = (await f.pool.query(`SELECT * FROM ${f.table('outbox_progress')}`)).rows;
+  assert.equal(pending.every(row => row.status === 'pending' && row.attempts === 1 && !row.lease_token), true);
+  f.tick(101);
+  const restarted = await f.worker({ maxAttempts: 2 }).runOnce();
+  assert.equal(restarted.succeeded, 3);
+  assert.equal(restarted.quarantined, 1);
+  assert.equal(restarted.receipts[1].deliveryId, badId);
+  assert.equal(restarted.receipts[1].status, 'quarantined');
+  const events = await f.transport.query({ streamId: f.defaults.streamId });
+  assert.equal(verifyChain(events, f.key).valid, true);
+  assert.deepEqual(events.map(e => e.eventId), requests.filter(r => r.intent.deliveryId !== badId).map(r => r.intent.deliveryId));
+  const final = (await f.pool.query(`SELECT * FROM ${f.table('outbox_progress')}`)).rows;
+  for (const row of final) {
+    assert.equal(row.attempts, 2);
+    assert.equal(row.prepared_json, pending.find(p => p.delivery_id === row.delivery_id).prepared_json);
+  }
+}));
+
+test('PostgreSQL worker: a lost group claim acknowledgement preserves leases and prepared content across restart', options, async () => fixture(async f => {
+  await f.seed(5);
+  const interrupted = interceptedPool(f.pool, async (client, state, statement, values) => {
+    const result = await client.query(statement, values);
+    if (statement === 'COMMIT') throw new Error(secret);
+    return result;
+  });
+  const batch = await f.worker({ pool: interrupted }).runOnce();
+  assert.equal(batch.unknown, 5);
+  assert.equal(batch.receipts.length, 0);
+  assert.equal(JSON.stringify(batch).includes(secret), false);
+  assert.equal((await f.worker().runOnce()).succeeded, 0);
+  const before = (await f.pool.query(`SELECT delivery_id, prepared_json FROM ${f.table('outbox_progress')} ORDER BY delivery_id`)).rows;
+  assert.equal(before.length, 5);
+  f.tick(30001);
+  const result = await f.worker().runOnce();
+  assert.equal(result.succeeded, 5);
+  assert.equal(result.receipts.every(r => r.attempts === 2), true);
+  const rows = await f.pool.query(`SELECT delivery_id, prepared_json FROM ${f.table('outbox_progress')} ORDER BY delivery_id`);
+  assert.deepEqual(rows.rows, before);
+  assert.equal(verifyChain(await f.transport.query({ streamId: f.defaults.streamId }), f.key).valid, true);
+}));
+
+test('PostgreSQL worker: locked recheck isolates a changed prepared record and fences a replaced token', options, async () => fixture(async f => {
+  const requests = await f.seed(5);
+  const ids = requests.map(r => r.intent.deliveryId);
+  let changed = false;
+  const intercepted = interceptedPool(f.pool, async (client, state, statement, values) => {
+    const result = await client.query(statement, values);
+    if (statement === 'COMMIT' && !changed) {
+      changed = true;
+      // Move createdAt and retainUntil together to another internally consistent
+      // normalization. Even this must differ from the exact claimed bytes.
+      const current = await client.query(`SELECT prepared_json FROM ${f.table('outbox_progress')} WHERE delivery_id = $1`, [ids[1]]);
+      const content = current.rows[0].prepared_json.replaceAll('12:00:00.000Z', '12:00:01.000Z');
+      assert.notEqual(content, current.rows[0].prepared_json);
+      await client.query(`UPDATE ${f.table('outbox_progress')} SET prepared_json = $2 WHERE delivery_id = $1`, [ids[1], content]);
+      await client.query(`UPDATE ${f.table('outbox_progress')} SET lease_token = $2 WHERE delivery_id = $1`, [ids[2], randomUUID()]);
+    }
+    return result;
+  });
+  const batch = await f.worker({ pool: intercepted, maxEvents: 5 }).runOnce();
+  assert.equal(batch.succeeded, 3);
+  assert.equal(batch.quarantined, 1);
+  assert.equal(batch.retried, 1);
+  assert.equal(batch.receipts[1].code, 'AUDIT_WORKER_PREPARED_INVALID');
+  assert.equal(batch.receipts[2].status, 'pending');
+  const events = await f.transport.query({ streamId: f.defaults.streamId });
+  assert.deepEqual(events.map(e => e.eventId), [ids[0], ids[3], ids[4]]);
+  assert.equal(verifyChain(events, f.key).valid, true);
+  f.tick(30001);
+  assert.equal((await f.worker().runOnce()).succeeded, 1);
+}));
+
+test('PostgreSQL worker: concurrent groups serialize on one head and skip locked older sources without losing them', options, async () => fixture(async f => {
+  const requests = await f.seed(75);
+  const first = requests[0].intent.deliveryId;
+  const client = await f.pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT delivery_id FROM ${f.table('outbox')} WHERE delivery_id = $1 FOR UPDATE`, [first]);
+    const group = await Promise.all([f.worker({ maxEvents: 32 }).runOnce(), f.worker({ maxEvents: 32 }).runOnce()]);
+    assert.deepEqual(group.map(r => r.succeeded), [32, 32]);
+    assert.equal(group.flatMap(r => r.receipts).some(r => r.deliveryId === first), false);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+  const remaining = await f.worker().runOnce();
+  assert.equal(remaining.succeeded, 11);
+  assert.equal(remaining.receipts[0].deliveryId, first);
+  const events = await f.transport.query({ streamId: f.defaults.streamId, limit: 100 });
+  assert.deepEqual(new Set(events.map(e => e.eventId)), new Set(requests.map(r => r.intent.deliveryId)));
+  assert.equal(verifyChain(events, f.key).valid, true);
+}));
+
+test('PostgreSQL worker: mixed duplicate IDs require exact verified content before advancing the rest of a group', options, async () => fixture(async f => {
+  const originals = await f.seed(2);
+  const first = await f.worker({ maxEvents: 1 }).runOnce();
+  await f.worker({ maxEvents: 1, serviceName: 'different-config' }).runOnce();
+  // Simulate an incomplete restore with both signed rows still in the audit table
+  // and their corresponding pre-delivery outbox queue entries restored.
+  await f.pool.query(`DELETE FROM ${f.table('outbox_progress')}`);
+  await f.pool.query(`INSERT INTO ${f.table('outbox_queue')} (delivery_id, capture_order) SELECT delivery_id, capture_order FROM ${f.table('outbox')} ON CONFLICT DO NOTHING`);
+  const fresh = await f.seed(3);
+  await f.pool.query(`ALTER TABLE ${f.table('outbox')} DISABLE TRIGGER "outbox_immutable"`);
+  await f.pool.query(`UPDATE ${f.table('outbox')} SET content_hash = $1 WHERE delivery_id = $2`,
+    ['0'.repeat(64), fresh[1].intent.deliveryId]);
+  await f.pool.query(`ALTER TABLE ${f.table('outbox')} ENABLE TRIGGER "outbox_immutable"`);
+  const result = await f.worker().runOnce();
+  assert.equal(result.succeeded, 3);
+  assert.equal(result.quarantined, 2);
+  assert.equal(result.receipts[0].eventHash, first.receipts[0].eventHash);
+  assert.equal(result.receipts[1].code, 'AUDIT_WORKER_IDENTITY_MISMATCH');
+  assert.equal(result.receipts[3].code, 'AUDIT_WORKER_SOURCE_INVALID');
+  const events = await f.transport.query({ streamId: f.defaults.streamId });
+  assert.deepEqual(events.map(e => e.eventId), [...originals, fresh[0], fresh[2]].map(r => r.intent.deliveryId));
+  assert.equal(verifyChain(events, f.key).valid, true);
 }));

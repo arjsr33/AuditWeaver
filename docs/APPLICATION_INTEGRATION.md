@@ -1,5 +1,7 @@
 # Add audit logging to a document service
 
+See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
+
 A developer usually needs to answer two different questions after a request. “What response did the server send?” belongs in the HTTP hook. “Did this tenant's document actually change?” belongs alongside the business update. This example uses Express 5.3.0, pg 8.23.1 and PostgreSQL 17.12. The package also supports direct event logging and selected ORM operations. [Integration matrix](INTEGRATIONS.md)
 
 ## Install in the application

@@ -44,6 +44,9 @@ test('CLI generates config exclusively, prints schema offline and labels unmeasu
     assert.deepEqual(JSON.parse(report.stdout), {ready:false,identityKeys:false,missingColumnCount:1});
     writeFileSync(join(cwd,'schema.cjs'), "module.exports=async()=>({ready:true,identityKeys:true})");
     assert.equal(call('schema','check','schema.cjs').status, 0);
+    writeFileSync(join(cwd,'schema.cjs'), "module.exports=async()=>({ready:true,writeReady:true,readReady:false,captureReady:false,workerReady:false,extra:'private'})");
+    assert.deepEqual(JSON.parse(call('schema','check','schema.cjs').stdout),
+      {ready:true,writeReady:true,readReady:false,captureReady:false,workerReady:false});
     writeFileSync(join(cwd,'bad-schema.cjs'), "module.exports={notAFunction:true}");
     assert.equal(call('schema','check','bad-schema.cjs').status, 1);
     const invalid = call('schema', 'synthetic-secret');

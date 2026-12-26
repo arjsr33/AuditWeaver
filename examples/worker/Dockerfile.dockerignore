@@ -1,0 +1,7 @@
+**
+!package.json
+!src
+!src/**
+!examples
+!examples/worker
+!examples/worker/run.cjs

@@ -1,4 +1,5 @@
 'use strict';
+const { optionsFor } = require('../options');
 
 const { FILTER_FIELDS, assertSafeIdentifier, dateValue, validateFilters, eventColumns, sqlDate, readEnvelope } = require('./shared');
 const { addStorageMetadata } = require('./metadata');
@@ -18,7 +19,8 @@ function sqlHealth(rows) {
 }
 
 class MySqlAuditTransport {
-  constructor({ execute, tableName = 'audit_events' } = {}) {
+  constructor(options = {}) {
+  const { execute, tableName = 'audit_events' } = optionsFor(options,['execute', 'tableName'],'MySQL transport');
     if (typeof execute !== 'function') throw new TypeError('MySqlAuditTransport requires execute(sql, params)');
     this.execute = execute;
     this.tableName = assertSafeIdentifier(tableName, 'tableName');
@@ -82,7 +84,8 @@ class MariaDbAuditTransport extends MySqlAuditTransport {
 }
 
 class MsSqlAuditTransport {
-  constructor({ pool, sql, tableName = 'audit_events', schemaName = 'dbo' } = {}) {
+  constructor(options = {}) {
+  const { pool, sql, tableName = 'audit_events', schemaName = 'dbo' } = optionsFor(options,['pool', 'sql', 'tableName', 'schemaName'],'MSSQL transport');
     if (!pool || typeof pool.request !== 'function') throw new TypeError('MsSqlAuditTransport requires an open node-mssql pool');
     if (!sql || typeof sql.NVarChar !== 'function' || typeof sql.DateTime2 !== 'function' || !sql.BigInt || !sql.Int || !sql.Bit) {
       throw new TypeError('MsSqlAuditTransport requires the node-mssql sql type namespace');

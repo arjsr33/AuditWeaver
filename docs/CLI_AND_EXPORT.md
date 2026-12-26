@@ -1,5 +1,7 @@
 # Local tooling and tenant evidence exports
 
+See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
+
 Run `node bin/auditweaver.js --help` from the source checkout. An installed package exposes the same CLI as `auditweaver` through the project's npm scripts or `npm exec -- auditweaver`.
 
 | Command | Output |

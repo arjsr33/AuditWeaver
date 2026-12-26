@@ -1,4 +1,5 @@
 'use strict';
+const { optionsFor } = require('../options');
 
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { types } = require('node:util');
@@ -6,7 +7,8 @@ const { text } = require('../validation');
 
 // The host passes only authorized business collection handles to this factory.
 // The original handle and other clients stay outside its observation boundary.
-function observeMongoCollection(collection, {sourceId, allowedNamespaces, excludedNamespaces, emit, onAuditError, readSensitivity} = {}) {
+function observeMongoCollection(collection, options = {}) {
+  const {sourceId, allowedNamespaces, excludedNamespaces, emit, onAuditError, readSensitivity} = optionsFor(options,['sourceId', 'allowedNamespaces', 'excludedNamespaces', 'emit', 'onAuditError', 'readSensitivity'],'MongoDB instrumentation');
   const namespace = text(collection?.namespace, 'collection.namespace', 255);
   text(sourceId, 'sourceId', 200);
   if (/(audit|outbox)/iu.test(namespace.slice(namespace.indexOf('.') + 1)) || !Array.isArray(allowedNamespaces) || !Array.isArray(excludedNamespaces) ||

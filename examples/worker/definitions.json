@@ -1,0 +1,23 @@
+{
+  "singleTenant": false,
+  "definitions": [
+    {
+      "eventType":"record.added","version":"v1","kind":"create","action":"add",
+      "classification":"general","severity":"low","results":["success"],
+      "purposeCode":"accountability","jurisdictions":[],"resourceType":"record",
+      "retention":{"days":30,"policyVersion":"r1"}
+    },
+    {
+      "eventType":"privacy.request","version":"v1","kind":"admin","action":"process",
+      "classification":"consumer_request","severity":"medium","results":["success","denied"],
+      "purposeCode":"requests","jurisdictions":["ccpa"],"subjectType":"person",
+      "reasonCodes":["unverified"],"retention":{"months":24,"policyVersion":"r2"}
+    },
+    {
+      "eventType":"auth.failed","version":"v1","kind":"authentication","action":"login",
+      "classification":"security","severity":"medium","results":["failure","denied"],
+      "allowAnonymous":true,"purposeCode":"security","jurisdictions":[],
+      "retention":{"days":7,"policyVersion":"r1"}
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 'use strict';
+const { optionsFor } = require('./options');
 const {createHash} = require('node:crypto');
 const {verifyChain,canonicalStringify} = require('./integrity');
 const {snapshotJson} = require('./validation');
@@ -24,7 +25,8 @@ function hasExactKeys(value, expected) {
   return keys.length === expected.length && keys.every((key, index) => key === expected[index]);
 }
 
-function verifyExport(content,rawManifest,{keys,expectedCheckpoint,tenantId}={}) {
+function verifyExport(content,rawManifest,options = {}) {
+  const {keys,expectedCheckpoint,tenantId} = optionsFor(options,['keys', 'expectedCheckpoint', 'tenantId'],'Export verification');
   function invalid(reason){return Object.freeze({valid:false,reason});}
   if (typeof content!=='string' || Buffer.byteLength(content)>16*1024*1024) return invalid('invalid_size');
   try {

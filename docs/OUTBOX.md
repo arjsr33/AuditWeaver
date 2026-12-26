@@ -1,12 +1,14 @@
 # PostgreSQL transactional outbox capture
 
+See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md). This page describes the restrictive legacy input and owner API.
+
 This module implements a narrow **capture** boundary: an admitted minimal intent and supported business SQL run on the same owned PostgreSQL transaction. A separate [same-database delivery worker](OUTBOX_WORKER.md) handles its supported delivery path. The capture module itself does not sign, advance a stream, retry delivery, archive records or route to multiple destinations. A capture receipt describes the committed outbox transaction; it is not an audit-store delivery receipt or a business-result certification.
 
 The source module exports `prepareOutboxIntent`, `buildPostgresOutboxSchema` and `createPostgresOutbox`. Installation must use the public exports selected by the coordinator; undocumented deep imports are not a compatibility promise. The application supplies its own `pg` pool. The runtime module adds no driver dependency, starts no background work and sends no telemetry.
 
 ## Minimal prepared intent and authority
 
-Only these intent fields are accepted before any outbox write:
+Without a registry only these intent fields are accepted before any outbox write:
 
 ```js
 {
@@ -23,7 +25,7 @@ Only these intent fields are accepted before any outbox write:
 
 Bulk intents additionally require `{bulk: {kind, count}}`, where kind is `create`, `read`, `update`, `delete` or `mixed` and count is an integer from zero to one million. Bulk reads also require confidential/restricted sensitivity. This is a bounded count summary; no item values or before/after snapshots are accepted.
 
-The transaction descriptor requires exactly `{transactionId, tenantId, actor: {type, id}, correlationId, intent}`. All IDs require lowercase opaque UUIDs; actor type is `user`, `service`, `system` or `job`. Trusted application authentication and authorization must establish these values. This narrow capture format does not automatically accept every existing logger/context identifier or policy output. Map application references to opaque UUIDs deliberately; do not put direct identifiers, credentials or encoded business data in UUID fields.
+The default transaction descriptor requires exactly `{transactionId, tenantId, actor: {type, id}, correlationId, intent}`. All IDs require lowercase opaque UUIDs; actor type is `user`, `service`, `system` or `job`. Trusted application authentication and authorization must establish these values. This narrow capture format does not automatically accept every existing logger/context identifier or policy output. Map application references to opaque UUIDs deliberately; do not put direct identifiers, credentials or encoded business data in UUID fields.
 
 Unknown fields, accessors, hidden/undefined properties, symbols, prototype keys and unsupported values reject. There is no `metadata`, body, header, query, error message, stack, SQL parameter, before/after snapshot or selected-value channel. A frozen snapshot is prepared before persistence. Secret-deny rules cannot be disabled through capture options because this format offers no such channel. Validation cannot establish that an application-approved opaque UUID was legitimately assigned; the application remains responsible for that authority and purpose.
 
@@ -62,7 +64,7 @@ const result = await outbox.transaction(descriptor, async (tx) => {
 
 The example assumes application-authorized SQL, identifiers and previously allocated opaque UUIDs. The result is `{status: 'committed', transactionId, receipts, value}` after the owned `COMMIT` is acknowledged. Receipts contain only stable `deliveryId`, canonical `contentHash` and `status: 'captured'`. A primary intent is mandatory, so a transaction always has at least one capture. The application's declared result remains an application assertion; committing this transaction does not prove that external systems or another database committed.
 
-The manager leases one dedicated pool client, owns `BEGIN`/`COMMIT`/`ROLLBACK`, and exposes only a frozen `{query, capture}` handle. It serializes admitted statements/captures and drains them before commit, including operations admitted before the callback returned. A synchronous return revokes the handle immediately, before queued microtasks can admit more work. An asynchronous callback must return a native promise; the manager revokes the handle as it observes that promise settling. Other return values are preserved as ordinary application values without invoking `then` accessors. Retained handles cannot query or capture on a released client. No raw client, release method or external transaction/session input is exposed.
+The manager leases one dedicated pool client, owns `BEGIN`/`COMMIT`/`ROLLBACK`, and exposes only a frozen `{query, capture}` handle. It serializes admitted statements/captures and drains them before commit, including operations admitted before the callback returned. A synchronous return revokes the handle immediately, before queued microtasks can admit more work. An asynchronous callback must return a native promise; the manager revokes the handle as it observes that promise settling. Other return values are preserved as ordinary application values without invoking `then` accessors. Retained handles cannot query or capture on a released client. This owner handle exposes no raw client or release method. Use the separate provisional API for an externally owned client.
 
 `query` is limited to one preauthored `SELECT`, `INSERT`, `UPDATE` or `DELETE`, with bound JSON-safe parameter values. It uses the driver's extended query mode and rejects transaction-control commands, `CALL`, DDL, semicolons, comments and NULs. These checks define a deliberately narrow API; they are **not a SQL security parser or sandbox**. Only host-trusted SQL belongs here. Never accept SQL from an HTTP request, issue control through functions, modify the outbox directly, use effectful functions to escape the intended work, or use session commands to disable operational protections. Other clients, stored procedures, network requests and filesystem effects are outside its transaction. Apply database roles and reviewed application SQL accordingly.
 
@@ -82,7 +84,7 @@ The host must configure connection, statement, lock and idle-transaction timeout
 
 ## Replay identity and duplicate content
 
-The primary row is inserted **before business work is invoked**. Its delivery ID is the primary key; a partial unique index permits only one primary row for a transaction ID. Concurrent callers with the same identity wait on PostgreSQL's uniqueness/transaction rules. After an earlier transaction commits, an exact primary replay returns `{status: 'already_committed', transactionId, receipts}` and does not invoke business work. The previous callback's arbitrary return value is not persisted or recreated.
+For `transaction`, the primary row is inserted **before business work is invoked**. Its delivery ID is the primary key; a partial unique index permits only one primary row for a transaction ID. Concurrent callers with the same identity wait on PostgreSQL's uniqueness/transaction rules. After an earlier transaction commits, an exact primary replay returns `{status: 'already_committed', transactionId, receipts}` and does not invoke business work. The previous callback's arbitrary return value is not persisted or recreated.
 
 Reusing a delivery ID with different canonical content, or a transaction ID with a different primary identity, rejects and rolls back before invoking work. Additional captures compare both exact canonical content and hashes when IDs collide. A uniqueness constraint alone does not provide the replay protection: the insert gates callback execution, and conflicts are compared explicitly.
 
@@ -104,7 +106,7 @@ const reconciliation = await outbox.reconcile(descriptor);
 
 `not_observed` can mean the transaction is still unresolved, the query read a stale replica, storage was lost, or an administrator removed evidence. It is not permission to blindly run arbitrary business work again. The same transaction-owner replay path safely gates supported SQL through the primary row, but any external effects still need application idempotency/reconciliation. Use the authoritative primary service and an approved recovery process. `reconcile` reads at most 1,001 rows and rejects results exceeding the supported 1,000-capture ceiling.
 
-The schema contains no worker claim state, retry schedule, acknowledgement to an audit destination or retention job. Preserve outbox records until an independently implemented and tested delivery/lifecycle contract can reconcile them. Do not delete primary rows and continue claiming lifetime business replay protection. Database durability, WAL/fsync/synchronous-replication configuration, backups, restored identity ledgers and privileges determine deployment persistence guarantees.
+The schema contains no worker claim state, retry schedule, acknowledgement to an audit destination or retention job. Preserve outbox records until the delivery and lifecycle owners can reconcile them. Do not delete primary rows and continue claiming lifetime business replay protection. Database durability, WAL/fsync/synchronous-replication configuration, backups, restored identity ledgers and privileges determine deployment persistence guarantees.
 
 ## Failed-attempt evidence
 

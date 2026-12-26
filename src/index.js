@@ -1,4 +1,9 @@
 'use strict';
+const { validatePostgresAuditConfig } = require('./delivery/configuration');
+const { verifyPostgresSnapshot } = require('./transports/snapshot');
+const { checkPostgresReadiness, buildPostgresOutboxMigration } = require('./delivery/readiness');
+const { createPostgresTransactionSigner } = require('./delivery/transaction-signer');
+const { createOutboxEventRegistry } = require('./delivery/event-registry');
 const {verifyExport} = require('./verify-export');
 const {createPolicyBoundPostgresOutbox,createPostgresOutboxPolicyResolver} = require('./delivery/policy-bound-outbox');
 const {checkPolicyObligations} = require('./policy/obligations');
@@ -9,7 +14,7 @@ const { prepareSelectedChanges } = require('./changes');
 const { createPostgresOutboxWorker, buildPostgresOutboxWorkerSchema } = require('./delivery/postgres-worker');
 const { buildPostgresPolicySchema, createPostgresPolicyHistory } = require('./policy/postgres');
 const { CONTROL_CATALOG } = require('./controls/report');
-const { createPostgresLifecycle, buildPostgresLifecycleSchema } = require('./lifecycle/postgres');
+const { createPostgresLifecycle, buildPostgresLifecycleSchema, buildPostgresLifecycleMigration } = require('./lifecycle/postgres');
 const { observeMongoCollection } = require('./instrumentation/mongo');
 const { createPrismaAuditExtension, PrismaAuditError } = require('./instrumentation/prisma');
 const { registerFastifyAudit, createNestAuditInterceptor } = require('./frameworks/hooks');
@@ -23,14 +28,18 @@ const { PostgresAuditTransport, buildPostgresSchema, MemoryAuditTransport, MySql
 const { verifyEvent, verifyChain, createCheckpoint } = require('./integrity');
 const { ADAPTER_CONTRACT_VERSION, validateAdapterMetadata, inspectAdapter } = require('./contracts');
 module.exports = {
+  createPostgresTransactionSigner,
+  checkPostgresReadiness, buildPostgresOutboxMigration,
+  verifyPostgresSnapshot,
+  validatePostgresAuditConfig,
   verifyExport, checkPolicyObligations, checkStorageConformance, checkInstrumentationConformance, checkDeliveryConformance,
   projectAuditError, createCoverageRegistry, prepareSelectedChanges, createPostgresOutboxWorker, buildPostgresOutboxWorkerSchema,
   createPolicyBoundPostgresOutbox, createPostgresOutboxPolicyResolver,
   buildPostgresPolicySchema, createPostgresPolicyHistory,
-  CONTROL_CATALOG, createPostgresLifecycle, buildPostgresLifecycleSchema,
+  CONTROL_CATALOG, createPostgresLifecycle, buildPostgresLifecycleSchema, buildPostgresLifecycleMigration,
   observeMongoCollection, createPrismaAuditExtension, PrismaAuditError,
   registerFastifyAudit, createNestAuditInterceptor,
-  createPostgresOutbox, buildPostgresOutboxSchema, prepareOutboxIntent,
+  createOutboxEventRegistry, createPostgresOutbox, buildPostgresOutboxSchema, prepareOutboxIntent,
   createPolicyRegistry, PolicySuppressionError, createAuditContext, AuditLogger, createAuditLogger, createExpressAuditMiddleware,
   COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES, STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics,
   PostgresAuditTransport, buildPostgresSchema, MemoryAuditTransport, MySqlAuditTransport, MariaDbAuditTransport, MsSqlAuditTransport, MongoDbAuditTransport,

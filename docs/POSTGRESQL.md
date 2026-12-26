@@ -1,5 +1,7 @@
 # PostgreSQL audit storage
 
+See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md). Use `writeReady` for an INSERT-only writer and `readReady` for an auditor. Combined `ready` requires both.
+
 `PostgresAuditTransport` is an audit **storage destination**. It does not observe business database operations. Inject an application-owned official `pg` client or pool; no driver becomes a runtime dependency of AuditWeaver.
 
 ```js
@@ -49,4 +51,4 @@ AUDIT_INTEGRATION=1 AUDIT_INTEGRATION_DATABASES=postgres npm run test:integratio
 
 ## Read-only health probe
 
-`await transport.health()` inspects PostgreSQL catalogs with the configured role. It reports table visibility, table-level SELECT/INSERT grants, missing expected column names and the two full unique identity keys. It executes no data changes and reads no audit envelopes. A positive result does not validate column types, every performance index, row-level policies, usable schema privilege or actual writes. A failed catalog call returns a negative result without copying the driver error. Set driver connection and statement timeouts. The live fixture also checks a reader that can query while a purge is rejected.
+`await transport.health()` inspects PostgreSQL catalogs with the configured role (including partitioned tables with `relkind = 'p'`). It reports table visibility, table-level SELECT/INSERT grants, missing expected column names and the two full unique identity keys. It executes no data changes and reads no audit envelopes. A positive result does not validate column types, every performance index, row-level policies or actual writes. A failed catalog call returns a negative result without copying the driver error. Set driver connection and statement timeouts. The live fixture also checks a reader that can query while a purge is rejected.

@@ -11,3 +11,7 @@ HMAC key holders can forge records. Verification relies on independently protect
 For the public release, send a private report to the AuditWeaver maintainers through [GitHub Security Advisories](https://github.com/arjsr33/AuditWeaver/security/advisories/new). While the repository is private, invited collaborators can use their existing private channel with the maintainer who invited them.
 
 Include the affected AuditWeaver version, the impact and a minimal example using synthetic data. Keep credentials, personal information and real audit events out of reports. Use the private channel for vulnerability details.
+
+## Transactional deployment
+
+Follow the [least-privilege and recovery guide](docs/TRANSACTIONAL_OPERATIONS.md). Protect source rows and reviewed definition files independently. The unkeyed source hash cannot authenticate a privileged rewrite. Only release signed checkpoints after acknowledged commit. Restrict worker reconciliation and snapshot access to infrastructure operators. Do not expose operational IDs through public diagnostics. Keep old verification keys and independent protected stream inventories.

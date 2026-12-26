@@ -138,3 +138,13 @@ The optional logger `retentionSchedule` selects from named `retentionPolicies` u
 | `india.access_visibility` | Rules 1(4) and 6(1)(c) identify the commencement group and access visibility control. The project checked the Act commencement notification and December corrigendum alongside the Rules. [Rules](https://www.meity.gov.in/static/uploads/2025/11/53450e6e5dc0bfa85ebd78686cadad39.pdf) · [Commencement](https://www.meity.gov.in/static/uploads/2025/11/c56ceae6c383460ca69577428d36828b.pdf) · [Corrigendum](https://www.meity.gov.in/static/uploads/2025/12/3c7ebbae0e5456f493f486e6845df86b.pdf) | A signed, successful read statement on a monitored path provides evidence for the configured policy. Monitoring, response and remediation require host processes. |
 
 The catalog records professional legal review as `not_performed`. Each operator determines the applicable controls and evidence for their deployment.
+
+## Transactional evidence review on 21 December 2026
+
+The [registered event contract](TRANSACTIONAL.md) requires the application to select jurisdictions and a purpose. The built-in catalogue retains its original dated review. This narrower source check concerns the technical mapping only.
+
+* Retain opaque references and a definition revision for consent changes. Document the actual notice and withdrawal process outside the audit store. Review minimization and consent against [GDPR Articles 5 and 7](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng/).
+* For covered California requests and responses, [11 CCR section 7101](https://cppa.ca.gov/regulations/pdf/ccpa_statute_eff_20260101.pdf#page=73) specifies at least 24 months. The sample uses calendar months. Assess applicability, retention start, access limits, permitted uses and additional evidence such as intake method separately. A code and timestamp alone may be insufficient.
+* Keep India's staged commencement separate from the selection of `dpdpa`. Check the [commencement notification](https://www.meity.gov.in/static/uploads/2025/11/c56ceae6c383460ca69577428d36828b.pdf), [rules](https://www.meity.gov.in/static/uploads/2025/11/53450e6e5dc0bfa85ebd78686cadad39.pdf) and [corrigendum](https://www.meity.gov.in/static/uploads/2025/12/3c7ebbae0e5456f493f486e6845df86b.pdf) for affected activities and dates before configuring durations.
+
+No rule here selects a lawful basis, proves validity of consent, certifies compliance or schedules deletion. Review the obligations for source records, backups, prepared data and exports separately.

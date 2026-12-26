@@ -1,4 +1,5 @@
 'use strict';
+const { optionsFor } = require('./options');
 const crypto = require('node:crypto');
 const { keyBuffer, snapshotJson } = require('./validation');
 
@@ -51,7 +52,8 @@ function validCheckpoint(checkpoint) {
 }
 
 // Events must be one stream in ascending sequence order. Anchors are trusted inputs.
-function verifyChain(events, keys, { previousCheckpoint, expectedCheckpoint } = {}) {
+function verifyChain(events, keys, options = {}) {
+  const { previousCheckpoint, expectedCheckpoint } = optionsFor(options,['previousCheckpoint', 'expectedCheckpoint'],'Chain verification');
   if (!Array.isArray(events)) throw new TypeError('events must be an array');
   const fail = (index, reason) => ({ valid: false, checked: index, index, reason });
   if (previousCheckpoint && !validCheckpoint(previousCheckpoint)) return fail(0, 'invalid_previous_checkpoint');

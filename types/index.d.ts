@@ -64,6 +64,7 @@ export interface StoredConsumerRequest {
   decision: 'fulfilled' | 'partial' | 'denied' | null; denialReason: string | null; requestedAt: string | null; respondedAt: string | null;
 }
 export interface AuditEvent {
+  eventDefinition?: {version:string;hash:string;consent?:'given'|'withdrawn'};
   schemaVersion: 2; eventId: string; eventType: string; action: string; classification: Classification; severity: Severity;
   service: string; environment: string; tenantId?: string; createdAt: string;
   privacy?: {pseudonymScope:'tenant';derivation:'hmac-sha256-v1';keyId:string};
@@ -183,7 +184,7 @@ export interface RedactionOptions {
   maxDepth?: number; maxArrayLength?: number; maxObjectKeys?: number; maxStringLength?: number;
   requestHeaderAllowlist?: string[]; requestQueryAllowlist?: string[];
 }
-export type MatchFact = 'eventType' | 'action' | 'resourceType' | 'actorType' | 'actorRole' | 'tenantId' | 'sensitivity' | 'jurisdiction';
+export type MatchFact = 'eventType' | 'action' | 'resourceType' | 'actorType' | 'actorRole' | 'tenantId' | 'sensitivity' | 'jurisdiction' | 'classification' | 'severity' | 'subjectType' | 'purposeCode' | 'result';
 export type Capture = 'required' | 'include' | 'exclude';
 export interface PolicyField { readonly path:string; readonly action: 'allow' | 'omit' | 'mask' | 'hash'; }
 export interface PolicyRule {
@@ -258,35 +259,63 @@ export class MemoryAuditTransport implements StorageAdapter {
   purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
   getLastIntegrity(): Promise<string | null>;
 }
-export type OutboxIntent = OperationCategory & {
+export interface OutboxEventDefinition {
+  eventType:string;version:string;action:string;kind:OperationKind;results:readonly Result[];
+  classification:Classification;severity:Severity;purposeCode:string;jurisdictions:readonly Jurisdiction[];
+  retention:{policyVersion:string} & ({days:number;months?:never}|{months:number;days?:never}); resourceType?:string;resourceOptionalOnFailure?:boolean;subjectType?:string;reasonCodes?:readonly string[];
+  consent?:'given'|'withdrawn';allowAnonymous?:boolean;
+}
+declare const eventRegistryBrand:unique symbol;
+export interface OutboxEventRegistry<Single extends boolean=boolean> {readonly size:number;readonly singleTenant:Single;readonly [eventRegistryBrand]:true}
+export function createOutboxEventRegistry<Single extends boolean=false>(definitions:readonly OutboxEventDefinition[],options?:{singleTenant?:Single}):OutboxEventRegistry<Single>;
+export type OutboxConsumerRequest = { type:ConsumerRequestType;correlationId:string;requestedAt:string } & (
+  | {phase:'received';respondedAt?:never;decision?:never;denialReason?:never}
+  | {phase:'responded';respondedAt:string} & ({decision:'fulfilled';denialReason?:never} |
+    {decision:'partial';denialReason?:string} | {decision:'denied';denialReason:string}));
+export type OutboxIntent = OperationCategory & (
+  | {eventType?:never;definitionVersion?:never;subjectId?:never;requestId?:never;reasonCode?:never;consumerRequest?:never}
+  | {eventType:string;definitionVersion:string;subjectId?:string;requestId?:string;reasonCode?:string;consumerRequest?:OutboxConsumerRequest}
+) & {
   deliveryId:string; occurredAt:string; result:Result; resourceId?:string;
 };
-export interface OutboxTransaction {
-  transactionId:string; tenantId:string; actor:{type:'user'|'service'|'system'|'job';id:string}; correlationId:string; intent:OutboxIntent;
+export type OutboxTransaction<Single extends boolean=false> = (Single extends true ? {tenantId?:never} : {tenantId:string}) & {
+  transactionId:string; actor:{type:'user'|'service'|'system'|'job';id:string}|{type:'anonymous';id?:never}; correlationId:string; intent:OutboxIntent;
 }
 export interface OutboxReceipt {readonly deliveryId:string; readonly contentHash:string; readonly status:'captured';}
 export interface OutboxHandle {
   query(statement:string, values?:JsonInput[]):Promise<{rows:any[];rowCount:number|null;command:string}>;
   capture(intent:OutboxIntent):Promise<Omit<OutboxReceipt,'status'> & {readonly status:'provisional'}>;
 }
-export interface PostgresOutbox {
-  transaction<T>(input:OutboxTransaction, work:(handle:OutboxHandle)=>Promise<T> | T,options?:{signal?:HostAbortSignal}):Promise<
+export type DeferredTransaction<Single extends boolean=false> = Omit<OutboxTransaction<Single>,'intent'> & {
+  intent:OperationCategory & {deliveryId:string;occurredAt:string;eventType:string;definitionVersion:string;subjectId?:string;requestId?:string}
+};
+export interface DeferredOutcome {result:Result;resourceId?:string;reasonCode?:string;consumerRequest?:OutboxConsumerRequest}
+export interface PostgresOutbox<Single extends boolean=false> {
+  health():Promise<Readonly<{reachable:boolean;captureReady:boolean;ready:boolean}>>;
+  transactionAfter<T=undefined>(input:DeferredTransaction<Single>,work:(handle:OutboxHandle)=>Promise<{outcome:DeferredOutcome;value?:T}>|{outcome:DeferredOutcome;value?:T},
+    options?:{signal?:HostAbortSignal}):Promise<{status:'committed';transactionId:string;receipts:readonly OutboxReceipt[];value:T|undefined} |
+      {status:'already_committed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
+  reconcileAfter(input:DeferredTransaction<Single>):Promise<{status:'committed'|'not_observed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
+  captureInTransaction(client:PostgresClientLike & {totalCount?:never},input:OutboxTransaction<Single>,additional?:readonly OutboxIntent[]):Promise<{
+    status:'provisional';transactionId:string;receipts:readonly (Omit<OutboxReceipt,'status'> & {status:'provisional'})[]
+  }>;
+  transaction<T>(input:OutboxTransaction<Single>, work:(handle:OutboxHandle)=>Promise<T> | T,options?:{signal?:HostAbortSignal}):Promise<
     {status:'committed';transactionId:string;receipts:readonly OutboxReceipt[];value:T} |
     {status:'already_committed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
-  reconcile(input:OutboxTransaction):Promise<{status:'committed'|'not_observed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
+  reconcile(input:OutboxTransaction<Single>):Promise<{status:'committed'|'not_observed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
 }
-export interface PostgresOutboxOptions {pool:{connect(): Promise<PostgresClientLike & {release(destroy?:boolean):void}>};
+export interface PostgresOutboxOptions<Single extends boolean=boolean> {eventRegistry?:OutboxEventRegistry<Single>;pool:{connect(): Promise<PostgresClientLike & {release(destroy?:boolean):void}>};
   schemaName?:string; tableName?:string; maxBytes?:number; maxEvents?:number; maxStoredEvents?:number; maxStoredBytes?:number; statementTimeoutMs?:number; lockTimeoutMs?:number}
-export function createPostgresOutbox(options:PostgresOutboxOptions):PostgresOutbox;
-export function prepareOutboxIntent(input:OutboxIntent):Readonly<OutboxIntent>;
+export function createPostgresOutbox<Single extends boolean=false>(options:PostgresOutboxOptions<Single>):PostgresOutbox<Single>;
+export function prepareOutboxIntent(input:OutboxIntent,eventRegistry?:OutboxEventRegistry):Readonly<OutboxIntent>;
 export function buildPostgresOutboxSchema(tableName?:string, schemaName?:string):string;
 export interface PostgresClientLike {
   query(statement: string, values?: any[]): Promise<{ rowCount: number | null; rows: any[] }>;
 }
 export type PostgresStorageHealth =
-  | {readonly reachable:false;readonly ready:false}
-  | {readonly reachable:true;readonly tablePresent:false;readonly ready:false}
-  | {readonly reachable:true;readonly tablePresent:true;readonly readable:boolean;readonly writable:boolean;readonly missingColumns:readonly string[];readonly identityKeys:boolean;readonly ready:boolean};
+  | {readonly reachable:false;readonly readReady:false;readonly writeReady:false;readonly ready:false}
+  | {readonly reachable:true;readonly tablePresent:false;readonly readReady:false;readonly writeReady:false;readonly ready:false}
+  | {readonly reachable:true;readonly tablePresent:true;readonly readable:boolean;readonly writable:boolean;readonly missingColumns:readonly string[];readonly identityKeys:boolean;readonly readReady:boolean;readonly writeReady:boolean;readonly ready:boolean};
 export class PostgresAuditTransport implements StorageAdapter {
   health():Promise<PostgresStorageHealth>;
   constructor(options: { client: PostgresClientLike; tableName?: string; schemaName?: string });
@@ -366,7 +395,7 @@ export interface ExpressAuditMiddleware<Req extends ExpressRequestLike = Express
   flush(): Promise<void>;
 }
 export function createExpressAuditMiddleware<Req extends ExpressRequestLike = ExpressRequestLike, Res extends ExpressResponseLike = ExpressResponseLike>(
-  logger: AuditLogger, options?: Partial<ExpressAuditOptions<Req, Res>>): ExpressAuditMiddleware<Req, Res>;
+  logger: AuditLogger, options?: Partial<ExpressAuditOptions<Req, Res>> & ({tenantId?:never}|{trustedContext?:never})): ExpressAuditMiddleware<Req, Res>;
 export function createExpressAuditMiddleware<Req extends ExpressRequestLike = ExpressRequestLike, Res extends ExpressResponseLike = ExpressResponseLike>(
   logger: Pick<AuditLogger, 'log'>, options?: Partial<ExpressAuditOptions<Req, Res>> & { trustedContext?: never }): ExpressAuditMiddleware<Req, Res>;
 
@@ -402,24 +431,78 @@ export function createPrismaAuditExtension(emit:(event:AuditEventInput)=>Promise
   query:{$allModels:{$allOperations(args:{model:string;operation:string;args:any;query:(args:any)=>Promise<any>}):Promise<any>}};
 };
 
+export type LifecycleScopeKind = 'tenant'|'single_tenant'|'outbox';
 export interface LifecycleHold {eventId?:string;tenantId:string;holdId:string;reasonCode:string;policyVersion:string}
+export type SingleTenantLifecycleHold = Omit<LifecycleHold,'tenantId'>;
 export interface LifecyclePurge {tenantId:string;runId:string;reasonCode:string;policyVersion:string;cutoff:string|Date;limit:number}
-export interface LifecycleReport {
-  readonly tenantId:string;readonly runId:string;readonly status:'succeeded';readonly target:string;
+export type SingleTenantLifecyclePurge = Omit<LifecyclePurge,'tenantId'>;
+export interface LifecycleOutboxCompaction {runId:string;reasonCode:string;policyVersion:string;cutoff:string|Date;limit:number;includeLegacyUnaged?:boolean}
+export interface LifecycleReport<Tenant extends string|null=string> {
+  readonly scopeKind:Tenant extends null ? 'single_tenant' : 'tenant';
+  readonly protectOutbox?:Readonly<Required<OutboxProtection>>;
+  readonly tenantId:Tenant;readonly runId:string;readonly status:'succeeded';readonly target:string;
   readonly cutoff:string;readonly limit:number;readonly policyVersion:string;readonly reasonCode:string;
   readonly deletedCount:number;readonly blockedByHold:boolean;readonly mayHaveMore:boolean;
   readonly boundaries:readonly (Checkpoint & {readonly eventId:string;readonly prevHash:string|null})[];
 }
+export interface LifecycleCompactionReport {
+  readonly scopeKind:'outbox';
+  readonly protectOutbox:Readonly<Required<OutboxProtection>>;
+  readonly runId:string;readonly status:'succeeded';readonly target:string;
+  readonly cutoff:string;readonly limit:number;readonly policyVersion:string;readonly reasonCode:string;
+  readonly includeLegacyUnaged?:true;
+  readonly compactedCount:number;readonly compactedTransactions:number;readonly mayHaveMore:boolean;
+}
 export interface LifecycleSchemaOptions {schemaName?:string; registryTable?:string}
 export function buildPostgresLifecycleSchema(options?:LifecycleSchemaOptions):string;
+export function buildPostgresLifecycleMigration(input:LifecycleSchemaOptions & {fromVersion:1; lockTimeoutMs?:number}):string;
+export interface OutboxProtection {outboxTableName?:string;progressTableName?:string;streamTableName?:string}
 export function createPostgresLifecycle<Auth>(options:LifecycleSchemaOptions & {
+  singleTenant:true; protectOutbox:OutboxProtection;
   pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>}; tableName?:string;
-  authorize:(scope:Readonly<{action:'hold'|'release'|'purge'|'read_run';tenantId:string}>,authorization:Auth)=>boolean|Promise<boolean>;
+  authorize:(scope:Readonly<{action:'hold'|'release'|'purge'|'read_run';scopeKind:'single_tenant';tenantId:null}|{action:'compact_outbox';scopeKind:'outbox';tenantId:null;includeLegacyUnaged?:true}|{action:'read_compaction_run';scopeKind:'outbox';tenantId:null}>,authorization:Auth)=>boolean|Promise<boolean>;
   verify:(envelope:AuditEvent)=>boolean;timeoutMs?:number;lockTimeoutMs?:number;maxEventBytes?:number
 }):{
-  placeHold(input:LifecycleHold,authorization:Auth):Promise<Readonly<LifecycleHold & {kind:'hold';target:string}>>;
-  releaseHold(input:LifecycleHold,authorization:Auth):Promise<Readonly<LifecycleHold & {kind:'release';target:string}>>;
-  purge(input:LifecyclePurge,authorization:Auth):Promise<LifecycleReport>;
+  placeHold(input:SingleTenantLifecycleHold,authorization:Auth):Promise<Readonly<SingleTenantLifecycleHold & {scopeKind:'single_tenant';tenantId:null;kind:'hold';target:string}>>;
+  releaseHold(input:SingleTenantLifecycleHold,authorization:Auth):Promise<Readonly<SingleTenantLifecycleHold & {scopeKind:'single_tenant';tenantId:null;kind:'release';target:string}>>;
+  purge(input:SingleTenantLifecyclePurge,authorization:Auth):Promise<LifecycleReport<null>>;
+  compactOutbox(input:LifecycleOutboxCompaction,authorization:Auth):Promise<LifecycleCompactionReport>;
+  getCompactionRun(input:{runId:string},authorization:Auth):Promise<readonly {readonly kind:'run_started'|'run_succeeded'|'run_failed';readonly evidence:Readonly<JsonObject>}[]>;
+  getRun(input:{runId:string},authorization:Auth):Promise<readonly {readonly kind:'run_started'|'run_succeeded'|'run_failed';readonly evidence:Readonly<JsonObject>}[]>;
+};
+export function createPostgresLifecycle<Auth>(options:LifecycleSchemaOptions & {
+  singleTenant:true; protectOutbox?:never;
+  pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>}; tableName?:string;
+  authorize:(scope:Readonly<{action:'hold'|'release'|'purge'|'read_run';scopeKind:'single_tenant';tenantId:null}>,authorization:Auth)=>boolean|Promise<boolean>;
+  verify:(envelope:AuditEvent)=>boolean;timeoutMs?:number;lockTimeoutMs?:number;maxEventBytes?:number
+}):{
+  placeHold(input:SingleTenantLifecycleHold,authorization:Auth):Promise<Readonly<SingleTenantLifecycleHold & {scopeKind:'single_tenant';tenantId:null;kind:'hold';target:string}>>;
+  releaseHold(input:SingleTenantLifecycleHold,authorization:Auth):Promise<Readonly<SingleTenantLifecycleHold & {scopeKind:'single_tenant';tenantId:null;kind:'release';target:string}>>;
+  purge(input:SingleTenantLifecyclePurge,authorization:Auth):Promise<LifecycleReport<null>>;
+  getRun(input:{runId:string},authorization:Auth):Promise<readonly {readonly kind:'run_started'|'run_succeeded'|'run_failed';readonly evidence:Readonly<JsonObject>}[]>;
+};
+export function createPostgresLifecycle<Auth>(options:LifecycleSchemaOptions & {
+  singleTenant?:false; protectOutbox:OutboxProtection;
+  pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>}; tableName?:string;
+  authorize:(scope:Readonly<{action:'hold'|'release'|'purge'|'read_run';scopeKind:'tenant';tenantId:string}|{action:'compact_outbox';scopeKind:'outbox';tenantId:null;includeLegacyUnaged?:true}|{action:'read_compaction_run';scopeKind:'outbox';tenantId:null}>,authorization:Auth)=>boolean|Promise<boolean>;
+  verify:(envelope:AuditEvent)=>boolean;timeoutMs?:number;lockTimeoutMs?:number;maxEventBytes?:number
+}):{
+  placeHold(input:LifecycleHold,authorization:Auth):Promise<Readonly<LifecycleHold & {scopeKind:'tenant';kind:'hold';target:string}>>;
+  releaseHold(input:LifecycleHold,authorization:Auth):Promise<Readonly<LifecycleHold & {scopeKind:'tenant';kind:'release';target:string}>>;
+  purge(input:LifecyclePurge,authorization:Auth):Promise<LifecycleReport<string>>;
+  compactOutbox(input:LifecycleOutboxCompaction,authorization:Auth):Promise<LifecycleCompactionReport>;
+  getCompactionRun(input:{runId:string},authorization:Auth):Promise<readonly {readonly kind:'run_started'|'run_succeeded'|'run_failed';readonly evidence:Readonly<JsonObject>}[]>;
+  getRun(input:{tenantId:string;runId:string},authorization:Auth):Promise<readonly {readonly kind:'run_started'|'run_succeeded'|'run_failed';readonly evidence:Readonly<JsonObject>}[]>;
+};
+export function createPostgresLifecycle<Auth>(options:LifecycleSchemaOptions & {
+  singleTenant?:false; protectOutbox?:never;
+  pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>}; tableName?:string;
+  authorize:(scope:Readonly<{action:'hold'|'release'|'purge'|'read_run';scopeKind:'tenant';tenantId:string}>,authorization:Auth)=>boolean|Promise<boolean>;
+  verify:(envelope:AuditEvent)=>boolean;timeoutMs?:number;lockTimeoutMs?:number;maxEventBytes?:number
+}):{
+  placeHold(input:LifecycleHold,authorization:Auth):Promise<Readonly<LifecycleHold & {scopeKind:'tenant';kind:'hold';target:string}>>;
+  releaseHold(input:LifecycleHold,authorization:Auth):Promise<Readonly<LifecycleHold & {scopeKind:'tenant';kind:'release';target:string}>>;
+  purge(input:LifecyclePurge,authorization:Auth):Promise<LifecycleReport<string>>;
   getRun(input:{tenantId:string;runId:string},authorization:Auth):Promise<readonly {readonly kind:'run_started'|'run_succeeded'|'run_failed';readonly evidence:Readonly<JsonObject>}[]>;
 };
 
@@ -432,6 +515,7 @@ export function createPostgresPolicyHistory<Auth>(options:PolicyHistorySchema & 
   statementTimeoutMs?:number;lockTimeoutMs?:number
 }):{
   activate(input:{revisionId:string;expectedRevision:number;reasonCode:string;policy:AuditPolicy},credentials:Auth):Promise<PolicyRevision>;
+  latestRevision(credentials:Auth):Promise<number>;
   load(credentials:Auth):Promise<{registry:PolicyRegistry;revisions:readonly (PolicyRevision & {readonly actorRef:string;readonly reasonCode:string})[]}>;
 };
 
@@ -455,11 +539,34 @@ export type WorkerReceipt =
   | {readonly deliveryId:string;readonly status:'pending'|'quarantined';readonly attempts:number;readonly nextAttemptAt:string;readonly code:string|null};
 export interface WorkerSchemaOptions {schemaName?:string;progressTableName?:string;streamTableName?:string}
 export function buildPostgresOutboxWorkerSchema(options?:WorkerSchemaOptions):string;
-export function createPostgresOutboxWorker(options:WorkerSchemaOptions & {
+export function buildPostgresOutboxMigration(input:Omit<WorkerSchemaOptions,'streamTableName'> & {fromVersion:1;outboxTableName?:string}):string;
+export function checkPostgresReadiness(input:WorkerSchemaOptions & {client:PostgresClientLike;outboxTableName?:string;auditTableName?:string;capacityLimited?:boolean}):
+  Promise<Readonly<{reachable:boolean;captureReady:boolean;workerReady:boolean;readReady:boolean;writeReady:boolean}>>;
+export interface WorkerBacklog {
+  readonly pending:number; readonly quarantined:number; readonly oldestPendingMs:number|null;
+  readonly unknownOutcomes:number; readonly capacityWarning:boolean;
+}
+export interface WorkerQueueRepairReport {
+  readonly missing:number; readonly repaired:number; readonly stale:number; readonly pruned:number;
+  readonly mayHaveMore:boolean; readonly dryRun:boolean;
+}
+export interface WorkerMetrics {
+  readonly retained:number; readonly sourceBytes:number; readonly pending:number; readonly quarantined:number; readonly succeeded:number;
+  readonly unagedSucceeded:number; readonly attempts:number; readonly retries:number; readonly recoveries:number; readonly oldestPendingMs:number|null; readonly meanDeliveryMs:number|null;
+  readonly pendingDelta:number|null; readonly unknownOutcomes:number; readonly capacityWarning:boolean;
+}
+export function createPostgresOutboxWorker<Auth=unknown>(options:WorkerSchemaOptions & {
+  authorizeRecovery?:(action:'inspect'|'recover',credentials:Auth)=>boolean|Promise<boolean>;warnPending?:number;
   pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>}; streamId:string;integrityKey:string|NodeBuffer;keyId:string;
   serviceName:string;retentionDays:number;retentionPolicyVersion:string;outboxTableName?:string;auditTableName?:string;environment?:string;
-  policyResolver?:OutboxPolicyResolver;maxEvents?:number;maxBytes?:number;maxAttempts?:number;baseDelayMs?:number;maxDelayMs?:number;leaseMs?:number;maxElapsedMs?:number;statementTimeoutMs?:number;lockTimeoutMs?:number;now?:()=>Date
+  eventRegistry?:OutboxEventRegistry;policyResolver?:OutboxPolicyResolver;maxEvents?:number;groupSize?:number;maxBytes?:number;maxAttempts?:number;baseDelayMs?:number;maxDelayMs?:number;leaseMs?:number;maxElapsedMs?:number;statementTimeoutMs?:number;lockTimeoutMs?:number;now?:()=>Date
 }):{
+  health():Promise<Readonly<{reachable:boolean;workerReady:boolean;ready:boolean}>>;
+  backlog():Promise<WorkerBacklog>;
+  metrics():Promise<WorkerMetrics>;
+  inspectQuarantine(credentials:Auth,count?:number):Promise<readonly Readonly<{deliveryId:string;attempts:number;recoveries:number;code:string|null;quarantinedAt:string}>[]>;
+  recover(deliveryId:string,credentials:Auth):Promise<WorkerReceipt>;
+  repairQueue(credentials:Auth,options?:{limit?:number;dryRun?:boolean}):Promise<WorkerQueueRepairReport>;
   runOnce():Promise<{readonly succeeded:number;readonly retried:number;readonly quarantined:number;readonly unknown:number;readonly bytes:number;readonly receipts:readonly WorkerReceipt[]}>;
   reconcile(deliveryId:string):Promise<WorkerReceipt|{readonly deliveryId:string;readonly status:'not_observed'}>;close():Promise<void>
 };
@@ -486,14 +593,36 @@ export interface PolicyObligation {id:string;facts:Pick<AuditEventInput,'eventTy
 export function checkPolicyObligations(registry:PolicyRegistry,fixtures:readonly PolicyObligation[]):{
   readonly satisfied:boolean;readonly obligations:readonly {readonly id:string;readonly fulfilled:boolean;readonly policy:PolicyReference}[]};
 
-export interface OutboxPolicyHistory<Auth> {load(credentials:Auth):Promise<{registry:PolicyRegistry;revisions:readonly (PolicyRevision & {readonly actorRef:string;readonly reasonCode:string})[]}>}
+export interface OutboxPolicyHistory<Auth> {
+  latestRevision?(credentials:Auth):Promise<number>;
+  load(credentials:Auth):Promise<{registry:PolicyRegistry;revisions:readonly (PolicyRevision & {readonly actorRef:string;readonly reasonCode:string})[]}>;
+}
 declare const outboxPolicyResolverBrand:unique symbol;
-export interface OutboxPolicyResolver {readonly [outboxPolicyResolverBrand]:true;ready():Promise<void>; (envelope:unknown):Promise<PolicyDecision|undefined>}
-export function createPolicyBoundPostgresOutbox<Auth>(options:PostgresOutboxOptions & {policyHistory:OutboxPolicyHistory<Auth>;policyCredentials:Auth;policyRevision:PolicyRevision}):PostgresOutbox;
+export interface OutboxPolicyResolver {readonly [outboxPolicyResolverBrand]:true;ready():Promise<void>; (envelope:unknown,eventRegistry?:OutboxEventRegistry):Promise<PolicyDecision|undefined>}
+export function createPolicyBoundPostgresOutbox<Auth,Single extends boolean=false>(options:PostgresOutboxOptions<Single> & {policyHistory:OutboxPolicyHistory<Auth>;policyCredentials:Auth;policyRevision:PolicyRevision}):PostgresOutbox<Single>;
 export function createPostgresOutboxPolicyResolver<Auth>(options:{policyHistory:OutboxPolicyHistory<Auth>;policyCredentials:Auth}):OutboxPolicyResolver;
 
 export function verifyExport(content:string,manifest:ExportManifest,options:{keys:VerificationKeys;expectedCheckpoint:Checkpoint;tenantId:string}):
   Readonly<{valid:true;checked:number}|{valid:false;reason:string}>;
 
-// Keep implementation-only declaration helpers private.
+export function createPostgresTransactionSigner<Single extends boolean>(options:{
+  eventRegistry:OutboxEventRegistry<Single>;integrityKey:string|NodeBuffer;keyId:string;serviceName:string;
+  schemaName?:string;tableName?:string;environment?:string;now?:()=>Date
+}):{
+  append(client:PostgresClientLike & {totalCount?:never},input:OutboxTransaction<Single>,additional?:readonly OutboxIntent[]):Promise<{
+    readonly status:'provisional';readonly events:readonly AuditEvent[];readonly checkpoint:ReturnType<typeof createCheckpoint>
+  }>
+};
+
+export function verifyPostgresSnapshot(options:{
+  pool:PostgresOutboxOptions['pool'];keys:VerificationKeys;schemaName?:string;tableName?:string;
+  batchSize?:number;maxEvents?:number;maxEventBytes?:number;statementTimeoutMs?:number;expectedDigest?:string
+}):Promise<Readonly<{valid:true;checked:number;streams:number;sha256:string}|{valid:false;checked:number;reason:string}>>;
+
+export function validatePostgresAuditConfig<Auth=unknown,Recovery=unknown>(input:{
+  transport?:ConstructorParameters<typeof PostgresAuditTransport>[0];
+  capture?:PostgresOutboxOptions;policyCapture?:Parameters<typeof createPolicyBoundPostgresOutbox<Auth,boolean>>[0];
+  worker?:Parameters<typeof createPostgresOutboxWorker<Recovery>>[0];signer?:Parameters<typeof createPostgresTransactionSigner>[0]
+}):Readonly<{transport:boolean;capture:boolean;policyBound:boolean;worker:boolean;signer:boolean}>;
+
 export {};

@@ -1,5 +1,7 @@
 # AuditWeaver
 
+**0.1.0 PostgreSQL release.** [Choose capture and signing modes](docs/TRANSACTIONAL.md) or [upgrade 0.0.2 and 0.0.3 deployments](docs/TRANSACTIONAL_OPERATIONS.md). Existing workers require the schema 2 migration. JavaScript option validation is stricter.
+
 Privacy-aware, verifiable audit events for Node.js services. Add audit logging to an existing backend, keep your database connections, and record structured evidence for GDPR, CCPA/CPRA and India DPDPA workflows.
 
 Node.js 22+ · CommonJS and ESM · TypeScript declarations · MIT
@@ -13,7 +15,7 @@ Node.js 22+ · CommonJS and ESM · TypeScript declarations · MIT
 
 ## Documentation
 
-Start with the [0.0.3 developer guide](https://github.com/arjsr33/AuditWeaver/blob/main/docs/GUIDE.md) to install the package, record your first signed event and verify it. For a specific integration, use the guides below.
+Start with the [0.1.0 developer guide](https://github.com/arjsr33/AuditWeaver/blob/main/docs/GUIDE.md) to install the package, record your first signed event and verify it. For a specific integration, use the guides below.
 
 | Task | Guide |
 | --- | --- |
@@ -27,7 +29,7 @@ Start with the [0.0.3 developer guide](https://github.com/arjsr33/AuditWeaver/bl
 From your application's directory, install AuditWeaver and check the installation.
 
 ```sh
-npm install auditweaver@0.0.3
+npm install auditweaver@0.1.0
 npx --no-install auditweaver doctor
 ```
 

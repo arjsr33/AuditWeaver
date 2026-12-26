@@ -67,14 +67,58 @@ async function exercise(transport) {
 
 test('MySQL: signed envelope, milliseconds, isolation, pagination, duplicates and holds', options('mysql'), async () => {
   assert.ok(password, 'AUDIT_TEST_DB_PASSWORD is required');
+  const dns = require('node:dns');
+  const fs = require('node:fs');
   const mysql = require('mysql2/promise');
-  const pool = mysql.createPool({ host: '127.0.0.1', port: Number(process.env.AUDIT_MYSQL_PORT || 13306),
-    user: 'root', password, database: 'auditweaver_test', timezone: 'Z', connectionLimit: 2 });
+  const ssl = process.env.AUDIT_MYSQL_CA_FILE
+    ? { ca: fs.readFileSync(process.env.AUDIT_MYSQL_CA_FILE, 'utf8'), rejectUnauthorized: true, verifyIdentity: true }
+    : undefined;
+  const host = ssl ? (process.env.AUDIT_MYSQL_HOST || 'localhost') : '127.0.0.1';
+  if (ssl && host === 'localhost') dns.setDefaultResultOrder('ipv4first');
+  const pool = mysql.createPool({ host, port: Number(process.env.AUDIT_MYSQL_PORT || 13306),
+    user: 'root', password, database: 'auditweaver_test', timezone: 'Z', connectionLimit: 2, connectTimeout: 5000,
+    ...(ssl ? { ssl } : {}) });
   const name = tableName();
   try {
+    if (ssl) {
+      const [cipherRows] = await pool.query("SHOW SESSION STATUS LIKE 'Ssl_cipher'");
+      assert.ok(cipherRows[0]?.Value, 'MySQL TLS session must report an active cipher');
+    }
     await pool.query(buildMySqlSchema(name));
     await exercise(new MySqlAuditTransport({ execute: (statement, values) => pool.execute(statement, values), tableName: name }));
-  } finally { try { await pool.query(`DROP TABLE IF EXISTS \`${name}\``); } finally { await pool.end(); } }
+    if (ssl && process.env.AUDIT_MYSQL_MISMATCH_PORT) {
+      const mismatchPool = mysql.createPool({
+        host, port: Number(process.env.AUDIT_MYSQL_MISMATCH_PORT),
+        user: 'root', password, database: 'auditweaver_test', timezone: 'Z', connectionLimit: 1, connectTimeout: 5000, ssl
+      });
+      try {
+        await assert.rejects(
+          mismatchPool.query('SELECT 1'),
+          (err) => err.code === 'HANDSHAKE_SSL_ERROR' && /altnames|host(name)?[ /]|certificate.*name/iu.test(err.message)
+        );
+      } finally {
+        await mismatchPool.end().catch(() => {});
+      }
+    }
+    if (ssl && process.env.AUDIT_MYSQL_UNTRUSTED_CA_FILE) {
+      const untrustedPool = mysql.createPool({
+        host, port: Number(process.env.AUDIT_MYSQL_PORT || 13306),
+        user: 'root', password, database: 'auditweaver_test', timezone: 'Z', connectionLimit: 1, connectTimeout: 5000,
+        ssl: { ca: fs.readFileSync(process.env.AUDIT_MYSQL_UNTRUSTED_CA_FILE, 'utf8'), rejectUnauthorized: true, verifyIdentity: true }
+      });
+      try {
+        await assert.rejects(
+          untrustedPool.query('SELECT 1'),
+          (err) => err.code === 'HANDSHAKE_SSL_ERROR' || /self[- ]signed|unable to verify|untrusted|cert/iu.test(err.message)
+        );
+      } finally {
+        await untrustedPool.end().catch(() => {});
+      }
+    }
+  } finally {
+    try { await pool.query(`DROP TABLE IF EXISTS \`${name}\``); } catch { /* cleanup best-effort */ }
+    finally { await pool.end().catch(() => {}); }
+  }
 });
 
 test('MariaDB: native driver envelope, precision, isolation, pagination, duplicates and holds', options('mariadb'), async () => {

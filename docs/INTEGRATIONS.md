@@ -1,5 +1,7 @@
 # Adding audit logging to an application
 
+See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
+
 For install commands, framework registration, client wiring and test expectations, use the [application capture recipes](CAPTURE_GUIDE.md).
 
 | Tested integration | What the application can record | Where coverage ends |

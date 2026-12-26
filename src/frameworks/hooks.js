@@ -1,4 +1,5 @@
 'use strict';
+const { optionsFor } = require('../options');
 
 const { types } = require('node:util');
 const { capacityReporter } = require('./capacity');
@@ -6,6 +7,7 @@ const { capacityReporter } = require('./capacity');
 // The host callback establishes identity from authenticated state and chooses
 // policy. No framework request, response, error, headers or body enter the event.
 function emitter(options) {
+  options = optionsFor(options,['record', 'onError'],'Framework hooks');
   if (typeof options?.record !== 'function' || typeof options?.onError !== 'function') {
     throw new TypeError('Framework hooks require record and onError callbacks');
   }

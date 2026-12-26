@@ -24,7 +24,7 @@ function fakePool() {
     return {
       async query(statement, values = []) {
         state.calls.push({ statement, values });
-        if (statement === 'BEGIN') { rows = new Map(state.rows); count = state.businessCount; return { command: 'BEGIN' }; }
+        if (statement === 'BEGIN' || statement === 'BEGIN ISOLATION LEVEL READ COMMITTED') { rows = new Map(state.rows); count = state.businessCount; return { command: 'BEGIN' }; }
         if (statement === 'ROLLBACK') {
           if (state.loseRollback) throw new Error(state.errorSecret);
           rows = null;
@@ -52,12 +52,12 @@ function fakePool() {
           count++;
           return { command: 'INSERT', rowCount: 1, rows: [{ businessResult: true }] };
         }
-        if (statement.startsWith('INSERT INTO')) {
+        if (statement.includes('INSERT INTO')) {
           const [delivery_id, transaction_id, is_primary, content_hash, intent_json] = values;
           const conflict = rows.has(delivery_id) || (is_primary && [...rows.values()].some((row) => row.transaction_id === transaction_id && row.is_primary));
           if (conflict) return { rowCount: 0, rows: [] };
           rows.set(delivery_id, { delivery_id, transaction_id, is_primary, content_hash, intent_json });
-          return { rowCount: 1, rows: [{ delivery_id }] };
+          return { rowCount: 1, rows: [{ delivery_id, queued_id: delivery_id }] };
         }
         if (statement.startsWith('SELECT')) {
           const visible = rows ?? state.rows;
@@ -131,8 +131,8 @@ test('primary capture gates work and additional capture commits on the same owne
   assert.equal(result.receipts.every((item) => item.status === 'captured'), true);
   assert.equal(state.rows.size, 2);
   assert.equal(state.businessCount, 1);
-  assert.equal(state.calls[0].statement, 'BEGIN');
-  assert(state.calls[1].statement.startsWith('INSERT INTO'));
+  assert.equal(state.calls[0].statement, 'BEGIN ISOLATION LEVEL READ COMMITTED');
+  assert(state.calls[1].statement.includes('INSERT INTO'));
   assert.equal(state.calls.at(-1).statement, 'COMMIT');
   const calls = state.calls.length;
   await assert.rejects(saved.query('SELECT 1'), { code: 'AUDIT_OUTBOX_SCOPE_CLOSED' });
@@ -183,7 +183,7 @@ test('caught statement or capture failures still poison the transaction and forb
     }), (failure) => assertSanitized(failure, 'AUDIT_OUTBOX_STATEMENT_FAILED', state.errorSecret));
     assert.equal(state.rows.size, 0);
     assert.equal(state.calls.some((call) => call.statement === 'COMMIT'), false);
-    const outboxWrites = state.calls.filter((call) => typeof call.statement === 'string' && call.statement.startsWith('INSERT INTO'));
+    const outboxWrites = state.calls.filter((call) => typeof call.statement === 'string' && call.statement.includes('INSERT INTO'));
     assert.equal(JSON.stringify(outboxWrites).includes(state.errorSecret), false);
   }
 });
@@ -260,7 +260,7 @@ test('configured transaction-local timeouts share one bound query while omitted 
       assert.deepEqual(calls[0].values, values);
       assert.equal((calls[0].statement.match(/set_config/gu) || []).length, expected.length);
       for (const [index, name] of expected.entries()) assert(calls[0].statement.includes(`set_config('${name}', $${index + 1}, TRUE)`));
-      assert.equal(state.calls[0].statement, 'BEGIN');
+      assert.equal(state.calls[0].statement, 'BEGIN ISOLATION LEVEL READ COMMITTED');
       assert.equal(state.calls[1], calls[0], 'Local deadlines must be configured before lock/capture work');
     }
   }
@@ -372,5 +372,7 @@ test('transaction ownership rejects direct control, multiple statements and unsa
   const schema = buildPostgresOutboxSchema('safe_outbox', 'safe_schema');
   assert.match(schema, /delivery_id UUID NOT NULL PRIMARY KEY/);
   assert.match(schema, /CREATE UNIQUE INDEX.*transaction_id.*WHERE is_primary = TRUE/);
-  assert.equal(/UPDATE|DELETE/u.test(schema), false);
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS "safe_schema"\."safe_outbox_queue"/);
+  assert.match(schema, /CREATE TRIGGER "safe_outbox_immutable" BEFORE UPDATE ON "safe_schema"\."safe_outbox"/);
+  assert.equal(/DELETE/u.test(schema), false);
 });

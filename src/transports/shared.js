@@ -113,4 +113,17 @@ function compareEvents(left, right) {
     left.eventId < right.eventId ? -1 : left.eventId > right.eventId ? 1 : 0;
 }
 
-module.exports = { FILTER_FIELDS, assertSafeIdentifier, dateValue, validateFilters, eventColumns, sqlDate, readEnvelope, compareEvents };
+// pg-pool removes its idle 'error' listener while a client is checked out. Attach a
+// temporary listener during checkout and detach it after release so mid-transaction
+// TCP terminations surface through rejected queries instead of crashing the process.
+function guardPostgresClient(client, onError) {
+  if (typeof client?.on !== 'function') return () => {};
+  const handler = () => { if (onError) onError(); };
+  client.on('error', handler);
+  return () => {
+    if (typeof client.removeListener === 'function') client.removeListener('error', handler);
+    else if (typeof client.off === 'function') client.off('error', handler);
+  };
+}
+
+module.exports = { FILTER_FIELDS, assertSafeIdentifier, dateValue, validateFilters, eventColumns, sqlDate, readEnvelope, compareEvents, guardPostgresClient };

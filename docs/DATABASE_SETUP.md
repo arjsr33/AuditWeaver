@@ -1,11 +1,13 @@
 # Configure an audit database
 
+See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
+
 Choose one connection module below, save it as `audit-store.mjs`, then run the [round-trip check](#verify-a-write-and-read) from the same directory. Each module exports `transport` and `closeStore()`. An existing service can use its own connected pool or collection in the same constructor. Instantiate the transport once per application instance.
 
 | Jump to recipe | Tested server / client | Initialization |
 | --- | --- | --- |
 | [PostgreSQL](#postgresql) | 17.12 / pg 8.23.1 | SQL migration |
-| [MySQL](#mysql) | 8.0.42 / mysql2 3.24.6 | SQL migration |
+| [MySQL](#mysql) | 8.0 / mysql2 3.27.0 | SQL migration |
 | [MariaDB](#mariadb) | 11.4.13 / mariadb 3.5.4 | SQL migration |
 | [Microsoft SQL Server](#microsoft-sql-server) | 16.0.4305.5 / mssql 12.7.13 | SQL migration |
 | [MongoDB](#mongodb) | 7.0.50 / mongodb 7.10.0 | Initialize collection indexes |
@@ -22,7 +24,7 @@ Give writers permission to append, readers permission to query only what the ser
 ## PostgreSQL
 
 ```sh
-npm install auditweaver@0.0.3 pg@8.23.1
+npm install auditweaver@0.1.0 pg@8.23.1
 npx --no-install auditweaver schema postgres > 001-audit-events.sql
 ```
 
@@ -32,8 +34,7 @@ import { PostgresAuditTransport } from 'auditweaver';
 
 const pool = new pg.Pool({
   connectionString: process.env.AUDIT_DATABASE_URL,
-  connectionTimeoutMillis: 5000,
-  statement_timeout: 10000
+  connectionTimeoutMillis: 10000
 });
 export const transport = new PostgresAuditTransport({
   client: pool, schemaName: 'public', tableName: 'audit_events'
@@ -41,24 +42,32 @@ export const transport = new PostgresAuditTransport({
 export const closeStore = () => pool.end();
 ```
 
-`buildPostgresSchema(tableName, schemaName)` generates DDL for a custom table. Create the target schema first. A pool is appropriate for independent direct appends. For atomic capture use a pool with the outbox API, which checks out a client and owns the transaction. A hosted PostgreSQL deployment such as Neon can supply the application's connection string; provision the same tables and permissions and test the chosen connection mode against your workload. The recorded engine qualification is for PostgreSQL 17.12. [PostgreSQL schema and health](POSTGRESQL.md) · [Outbox and transaction ownership](OUTBOX.md)
+`buildPostgresSchema(tableName, schemaName)` generates DDL for a custom table. Create the target schema first. A pool is appropriate for independent direct appends. For atomic capture use a pool with the outbox API, which checks out a client and owns the transaction. When connecting through PgBouncer transaction pooling (such as a Neon `-pooler` endpoint), avoid passing startup `statement_timeout` or `idle_in_transaction_session_timeout` in `new pg.Pool(...)`; instead pass `statementTimeoutMs` and `lockTimeoutMs` to AuditWeaver's PostgreSQL factories so deadlines are applied transaction-locally via `set_config(..., TRUE)`. Use a direct (non-pooled) connection for schema migrations, `pg_dump`/`pg_restore`, and long-running `verifyPostgresSnapshot` jobs. [PostgreSQL schema and health](POSTGRESQL.md) · [Outbox and transaction ownership](OUTBOX.md) · [Operations and Neon guidance](TRANSACTIONAL_OPERATIONS.md)
 
 ## MySQL
 
 ```sh
-npm install auditweaver@0.0.3 mysql2@3.24.6
+npm install auditweaver@0.1.0 mysql2@3.27.0
 npx --no-install auditweaver schema mysql > 001-audit-events.sql
 ```
 
 ```js
+import { readFileSync } from 'node:fs';
 import mysql from 'mysql2/promise';
 import { MySqlAuditTransport } from 'auditweaver';
 
 const pool = mysql.createPool({
+  // Use a DNS hostname covered by the server certificate SAN (not an IP literal)
+  // so mysql2's verifyIdentity check enforces TLS hostname verification via SNI.
   host: process.env.AUDIT_DB_HOST, port: Number(process.env.AUDIT_DB_PORT || 3306),
   database: process.env.AUDIT_DB_NAME, user: process.env.AUDIT_DB_USER,
   password: process.env.AUDIT_DB_PASSWORD, timezone: 'Z',
-  connectionLimit: 8, connectTimeout: 5000
+  connectionLimit: 8, connectTimeout: 5000,
+  ssl: {
+    ca: readFileSync(process.env.AUDIT_DB_CA_FILE, 'utf8'),
+    rejectUnauthorized: true,
+    verifyIdentity: true
+  }
 });
 export const transport = new MySqlAuditTransport({
   tableName: 'audit_events',
@@ -67,12 +76,12 @@ export const transport = new MySqlAuditTransport({
 export const closeStore = () => pool.end();
 ```
 
-Keep the full mysql2 promise result (`[rowsOrResult, fields]`). The transport reads this tuple for both queries and write acknowledgements. The schema uses InnoDB and stores the full signed JSON in a text column alongside indexed fields. Use `buildMySqlSchema(tableName)` for a different table. An existing Express service can also use the supplied middleware factory. [Express + MySQL example](../examples/express-mysql.js)
+Use verified TLS (`ssl.ca`, `rejectUnauthorized: true`, and `verifyIdentity: true`) against a DNS hostname matching the server certificate's Subject Alternative Name (SAN). In `mysql2`, certificate-chain trust (`rejectUnauthorized: true`) and hostname verification (`verifyIdentity: true`) are separate options, and `verifyIdentity` requires a non-IP DNS hostname. MySQL 8.0's default `caching_sha2_password` plugin requires TLS on a fresh server or newly created user accounts; `mysql2` safely rejects unencrypted public-key retrieval (`PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`) by default—keep those protections enabled rather than bypassing TLS. Keep the full mysql2 promise result (`[rowsOrResult, fields]`). The transport reads this tuple for both queries and write acknowledgements. The schema uses InnoDB and stores the full signed JSON in a text column alongside indexed fields. Use `buildMySqlSchema(tableName)` for a different table. An existing Express service can also use the supplied middleware factory. [Express + MySQL example](../examples/express-mysql.js)
 
 ## MariaDB
 
 ```sh
-npm install auditweaver@0.0.3 mariadb@3.5.4
+npm install auditweaver@0.1.0 mariadb@3.5.4
 npx --no-install auditweaver schema mariadb > 001-audit-events.sql
 ```
 
@@ -98,7 +107,7 @@ The MariaDB connector returns a row array for reads and a result object with `af
 ## Microsoft SQL Server
 
 ```sh
-npm install auditweaver@0.0.3 mssql@12.7.13
+npm install auditweaver@0.1.0 mssql@12.7.13
 npx --no-install auditweaver schema mssql > 001-audit-events.sql
 ```
 
@@ -123,7 +132,7 @@ Use a connected pool and the driver's `sql` namespace. AuditWeaver uses its para
 ## MongoDB
 
 ```sh
-npm install auditweaver@0.0.3 mongodb@7.10.0
+npm install auditweaver@0.1.0 mongodb@7.10.0
 ```
 
 ```js

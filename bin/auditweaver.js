@@ -36,7 +36,7 @@ async function run(args) {
     if (!health || typeof health.ready !== 'boolean') throw new Error('Invalid schema probe result');
     // Only known diagnostic flags may reach stdout, even for a misconfigured host probe.
     const report = { ready: health.ready };
-    for (const flag of ['schemaReadable', 'reachable', 'tablePresent', 'readable', 'writable', 'identityKeys']) {
+    for (const flag of ['schemaReadable', 'reachable', 'tablePresent', 'readable', 'writable', 'identityKeys', 'readReady', 'writeReady', 'captureReady', 'workerReady']) {
       if (typeof health[flag] === 'boolean') report[flag] = health[flag];
     }
     if (Array.isArray(health.missingColumns)) report.missingColumnCount = health.missingColumns.length;

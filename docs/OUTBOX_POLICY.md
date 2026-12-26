@@ -1,6 +1,8 @@
 # Policy-bound PostgreSQL outbox capture
 
-The policy-bound wrapper admits minimal outbox facts against an explicitly selected immutable PostgreSQL policy revision **before any outbox persistence or business work**. It binds that revision and its deterministic capture decision to every intent. The worker later resolves the captured historical revision, even if another policy has since become active. This closes a narrow capture-policy gap; it does not add arbitrary business payload capture.
+See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
+
+The policy-bound wrapper admits minimal outbox facts against an explicitly selected immutable PostgreSQL policy revision before persisting each intent. With `transaction` the primary is checked before application SQL. With `transactionAfter` final admission follows SQL and failure rolls back the owner transaction. For external capture the application must roll back on failure. It binds that revision and its deterministic capture decision to every intent. The worker later resolves the captured historical revision, even if another policy has since become active. This closes a narrow capture-policy gap; it does not add arbitrary business payload capture.
 
 ## Explicit revision selection
 
@@ -39,7 +41,7 @@ The history loader is the existing append-only PostgreSQL history interface (bou
 
 ## Facts and minimization at admission
 
-Admission uses these deterministic facts derived from the restrictive native outbox input:
+Registered v3 intents use the approved event name, action, entity types, classification, severity, purpose, result and jurisdictions at capture and delivery. The following table describes legacy v2 facts.
 
 | Policy dimension | Captured value |
 | --- | --- |
@@ -49,17 +51,17 @@ Admission uses these deterministic facts derived from the restrictive native out
 | `actorType` | Trusted transaction actor type. Actor roles are not accepted by this intent format. |
 | `resourceType` | `opaque_reference` when an opaque resource UUID exists; otherwise absent. This is not an inferred application model type. |
 | `sensitivity` | The explicit supported intent sensitivity, when supplied. |
-| `jurisdiction` | Empty in this version; no jurisdiction or legal applicability is inferred. |
+| `jurisdiction` | Empty for v2; no jurisdiction or legal applicability is inferred. |
 
 Metadata and data are null at admission. Existing intent validation still rejects bodies, headers, errors, arbitrary strings, before/after values and selected-change payloads. IDs remain bounded opaque UUIDs, and occurrence time/kind/result/bulk summaries retain their exact native validation. Business SQL parameters are used for the source operation but are not copied into audit capture. No new raw persistence channel is introduced.
 
-Policies determine capture of these minimized facts. A matched required rule cannot overlap an exclusion: the policy compiler rejects that configuration. Primary exclusion rejects with `AUDIT_OUTBOX_POLICY_REJECTED` before the business pool connects or work runs. Additional exclusion poisons the existing transaction and rolls back business changes and captured intents. There is no successful transaction return that silently drops a required audit intent. This wrapper intentionally aborts an excluded primary operation rather than interpreting exclusion as authorization to commit without audit.
+Policies determine capture of these minimized facts. A matched required rule cannot overlap an exclusion: the policy compiler rejects that configuration. Predeclared primary exclusion rejects with `AUDIT_OUTBOX_POLICY_REJECTED` before the business pool connects or work runs. Additional exclusion poisons the existing transaction and rolls back business changes and captured intents. There is no successful transaction return that silently drops a required audit intent. This wrapper intentionally aborts an excluded primary operation rather than interpreting exclusion as authorization to commit without audit.
 
 Field directives for metadata/data do not create payloads where none exist. Version 2 worker evidence keeps metadata/data null; it does not add the legacy generated `outboxCapture` metadata under a captured policy that never evaluated that value. General event projection and approved scalar changes remain available through the explicit logger API, rather than being silently enabled in this restricted outbox format.
 
 ## Persisted binding and historical worker resolution
 
-New bound source envelopes use version 2 and a separate version-2 content-hash domain. Their additional `policyBinding` contains exactly:
+Legacy bound source envelopes use version 2 and a separate version-2 content-hash domain. Their additional `policyBinding` contains exactly:
 
 ```js
 {
@@ -73,7 +75,7 @@ New bound source envelopes use version 2 and a separate version-2 content-hash d
 
 The binding is bounded to 1,024 bytes. It stores no source values, credentials, arbitrary rule match labels or complete policy snapshot. The content hash identifies the normalized immutable configuration stored in the policy-history table. The decision hash uses a separate versioned domain over the full deterministic decision, including rule IDs, paths, reasons and captured activation sequence. Source-envelope content hashing also covers the binding.
 
-The worker requires a resolver for bound version-2 sources:
+The worker requires a resolver for bound version-2 and version-3 sources:
 
 ```js
 const policyResolver = createPostgresOutboxPolicyResolver({
@@ -87,9 +89,9 @@ const worker = createPostgresOutboxWorker({
 await worker.runOnce();
 ```
 
-`createPostgresOutboxPolicyResolver` returns a branded async function with `ready(): Promise<void>`. The native worker refreshes authorized immutable history through `ready()` before acquiring any worker transaction client, including reconciliation. This avoids a one-client shared-pool deadlock. Resolution itself makes no database call: it selects the exact captured revision from that verified snapshot, reconstructs the same facts and checks policy ID/version/hash, capture and decision hash. The signed delivered event receives the reconstructed full `policyDecision`. It does not adopt the latest activation.
+`createPostgresOutboxPolicyResolver` returns a branded async function with `ready(): Promise<void>`. The native worker checks authorized history freshness through `ready()` before acquiring any worker transaction client, including reconciliation — probing `policyHistory.latestRevision(credentials)` when available and reloading the full history only when a newer revision exists (eliminating redundant full reloads on idle polls). Resolution itself makes no database call: it selects the exact captured revision from that verified snapshot, reconstructs the same facts and checks policy ID/version/hash, capture and decision hash. The signed delivered event receives the reconstructed full `policyDecision`. It does not adopt the latest activation.
 
-A valid revision captured after a preload can be absent from the cached view. That explicit cache miss is retryable and does not quarantine the source; the next run refreshes history before acquiring a client. Missing or unavailable history never triggers policy bypass. Invalid reference/hash/decision content is rejected as a source-integrity failure. Native admission/resolver hooks are branded internal interfaces; caller-forged hook objects and caller-supplied intent bindings reject.
+A valid revision captured after a preload can be absent from the cached view. The worker backs off that row within the retry budget and refreshes history before the next batch. Exhaustion quarantines the row. Missing or unavailable history never triggers policy bypass. Invalid reference/hash/decision content is rejected as a source-integrity failure. Native admission/resolver hooks are branded internal interfaces; caller-forged hook objects and caller-supplied intent bindings reject.
 
 The worker's stable prepared event and progress receipt bind the same historical decision across retries/restarts. Source intents and immutable policy revisions must remain available under a reviewed lifecycle; do not delete their provenance merely because a delivery succeeded. The outbox source remains trusted database evidence, and its unkeyed content hash is not a signature against a privileged database attacker.
 

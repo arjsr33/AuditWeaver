@@ -1,4 +1,6 @@
 'use strict';
+const { validateEvidenceOptions } = require('./compliance');
+const { optionsFor } = require('./options');
 const crypto = require('node:crypto');
 const {compileRetention,selectRetention} = require('./policy/retention');
 const { reportSuppression, ensureOutsideSuppressionSink } = require('./suppression');
@@ -6,7 +8,7 @@ const { applyPolicy, assertPolicyRegistry, PolicySuppressionError } = require('.
 const { normalizeOperation } = require('./operation');
 const {
   normalizeClassification, normalizeConsumerRequest, resolvePreset, resolveRetention,
-  STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics, validateRetentionPolicies
+  COMPLIANCE_PROFILES, STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics, validateRetentionPolicies
 } = require('./compliance');
 const { normalizeOptions, protectRequestContext, redactObject } = require('./redaction');
 const { assertRecord, text, snapshotJson, deepFreeze, keyBuffer } = require('./validation');
@@ -37,7 +39,9 @@ class AuditLogger {
   #checkpoint = null;
 
   constructor(options = {}) {
+    options = optionsFor(options,['transport', 'policyRegistry', 'suppressionSink', 'integrityKey', 'pseudonymizationKey', 'serviceName', 'environment', 'tenantId', 'keyId', 'privacyKeyId', 'pseudonymScope', 'jurisdictions', 'redaction', 'retentionPolicies', 'retentionSchedule', 'now', 'captureRawRequestIdentifiers', 'maxEventBytes', 'maxPending'],'AuditLogger');
     assertRecord(options, 'options');
+    if (Object.values(options).includes(null)) throw new TypeError('Omit unused AuditLogger options instead of supplying null');
     if (!options.transport || typeof options.transport.append !== 'function') throw new TypeError('AuditLogger requires a transport with append(event)');
     this.#policyRegistry = options.policyRegistry;
     if (this.#policyRegistry !== undefined) assertPolicyRegistry(this.#policyRegistry);
@@ -46,7 +50,7 @@ class AuditLogger {
       throw new TypeError('Suppression evidence requires a callback and a policy registry');
     }
     this.#key = keyBuffer(options.integrityKey);
-    this.#privacyKey = options.pseudonymizationKey ? keyBuffer(options.pseudonymizationKey, 'pseudonymizationKey') :
+    this.#privacyKey = options.pseudonymizationKey !== undefined ? keyBuffer(options.pseudonymizationKey, 'pseudonymizationKey') :
       crypto.createHmac('sha256', this.#key).update('auditweaver:pseudonymization:v2').digest();
     this.pseudonymScope = options.pseudonymScope ?? 'logger';
     if (!['tenant','logger'].includes(this.pseudonymScope)) throw new TypeError('Invalid pseudonym scope');
@@ -59,9 +63,14 @@ class AuditLogger {
     this.keyId = text(options.keyId ?? 'default', 'keyId', 100);
     this.streamId = crypto.randomUUID();
     this.jurisdictions = validateJurisdictions(options.jurisdictions ?? []);
+    if (options.captureRawRequestIdentifiers !== undefined && typeof options.captureRawRequestIdentifiers !== 'boolean') {
+      throw new TypeError('captureRawRequestIdentifiers must be boolean');
+    }
+    optionsFor(options.redaction ?? {},['maxDepth','maxArrayLength','maxObjectKeys','maxStringLength','redactKeys','hashKeys',
+      'hashPrefix','requestHeaderAllowlist','requestQueryAllowlist'],'Redaction');
     this.redaction = deepFreeze(snapshotJson(options.redaction ?? {}));
     normalizeOptions(this.redaction);
-    const customRetention = options.retentionPolicies ?? {};
+    const customRetention = snapshotJson(options.retentionPolicies ?? {},{rejectUnsafeKeys:true,rejectUndefined:true});
     validateRetentionPolicies(customRetention);
     this.retentionPolicies = deepFreeze(snapshotJson({ ...STARTER_RETENTION_POLICIES, ...customRetention }));
     this.retentionSchedule = compileRetention(options.retentionSchedule,this.retentionPolicies);
@@ -141,6 +150,7 @@ class AuditLogger {
     for (const name of ['actor', 'subject', 'resource']) {
       if (input[name]?.id != null) text(input[name].id, `${name}.id`, 200);
     }
+    validateEvidenceOptions(input);
     const compliance = input.compliance ?? {};
     const preset = resolvePreset(classification, compliance);
     const jurisdictions = validateJurisdictions(compliance.jurisdictions ?? this.jurisdictions);
@@ -237,7 +247,7 @@ class AuditLogger {
 }
 
 function validateJurisdictions(value) {
-  if (!Array.isArray(value) || value.some((name) => !['gdpr', 'ccpa', 'dpdpa'].includes(name)) || new Set(value).size !== value.length) {
+  if (!Array.isArray(value) || value.some((name) => typeof name !== 'string' || !Object.hasOwn(COMPLIANCE_PROFILES,name)) || new Set(value).size !== value.length) {
     throw new TypeError('jurisdictions must be a unique array of gdpr, ccpa, dpdpa');
   }
   return Object.freeze([...value]);

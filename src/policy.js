@@ -6,7 +6,7 @@ const { canonicalStringify } = require('./integrity');
 const { isMandatorySecretKey } = require('./redaction');
 
 const STATES = new WeakMap();
-const MATCH_FIELDS = ['eventType', 'action', 'resourceType', 'actorType', 'actorRole', 'tenantId', 'sensitivity', 'jurisdiction'];
+const MATCH_FIELDS = ['eventType', 'action', 'resourceType', 'actorType', 'actorRole', 'tenantId', 'sensitivity', 'jurisdiction', 'classification', 'severity', 'subjectType', 'purposeCode', 'result'];
 const VALUE_CONTAINER_KEYS = new Set(['before', 'after', 'beforevalue', 'aftervalue']);
 const ABSENT = Symbol('absent');
 
@@ -111,7 +111,8 @@ function validatePolicy(raw) {
 }
 
 function facts(event, trustedFacts) {
-  const result = { eventType: event.eventType, action: event.action, resourceType: event.resource?.type, actorType: event.actor?.type,
+  const result = { classification:event.classification, severity:event.severity, subjectType:event.subject?.type,
+    purposeCode:event.compliance?.purposeCode, result:event.operation?.result ?? event.outcome?.result, eventType: event.eventType, action: event.action, resourceType: event.resource?.type, actorType: event.actor?.type,
     actorRole: event.actor?.role, tenantId: event.tenantId, sensitivity: event.operation?.sensitivity, jurisdiction: event.compliance?.jurisdictions ?? [] };
   if (trustedFacts !== undefined) {
     if (!trustedFacts || typeof trustedFacts !== 'object' || Array.isArray(trustedFacts) ||
@@ -147,6 +148,7 @@ function evaluate(state, rawEvent, trustedFacts, maxBytes = 262144) {
 }
 
 function createPolicyRegistry() {
+  if (arguments.length) throw new TypeError("createPolicyRegistry takes no options");
   const state = { policies: [], activations: [], active: null };
   const registry = Object.freeze({
     register(raw) {

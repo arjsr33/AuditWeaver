@@ -24,6 +24,7 @@ async function recordObservation(counter, emit, ...args) {
 }
 
 function createCoverageRegistry() {
+  if (arguments.length) throw new TypeError("createCoverageRegistry takes no options");
   const registrations = new Map();
   const routes = new Map();
   const since = new Date().toISOString();

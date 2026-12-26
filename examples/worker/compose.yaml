@@ -1,0 +1,32 @@
+services:
+  delivery:
+    build:
+      context: ../..
+      dockerfile: examples/worker/Dockerfile
+    init: true
+    read_only: true
+    stop_grace_period: 2m
+    environment:
+      AUDIT_DATABASE_FILE: /run/secrets/database
+      AUDIT_KEY_FILE: /run/secrets/key
+      AUDIT_DEFINITIONS_FILE: /app/definitions.json
+      AUDIT_SCHEMA: ${AUDIT_SCHEMA:-public}
+      AUDIT_SERVICE: ${AUDIT_SERVICE:?set service}
+      AUDIT_STREAM_ID: ${AUDIT_STREAM_ID:?set stable stream UUID}
+      AUDIT_KEY_ID: ${AUDIT_KEY_ID:?set key label}
+      AUDIT_LEGACY_DAYS: ${AUDIT_LEGACY_DAYS:?set reviewed legacy retention}
+      AUDIT_LEGACY_REVISION: ${AUDIT_LEGACY_REVISION:?set retention revision}
+      AUDIT_ONCE: ${AUDIT_ONCE:-0}
+    secrets: [database, key]
+    volumes:
+      - type: bind
+        source: ${AUDIT_DEFINITIONS_FILE:?set absolute registry path}
+        target: /app/definitions.json
+        read_only: true
+        bind:
+          create_host_path: false
+secrets:
+  database:
+    file: ${AUDIT_DATABASE_FILE:?set absolute connection file path}
+  key:
+    file: ${AUDIT_KEY_FILE:?set absolute key path}

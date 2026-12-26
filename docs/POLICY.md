@@ -1,5 +1,7 @@
 # Declarative policy and privacy projection
 
+See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
+
 The policy registry provides deterministic policy matching, conflict checks, immutable local configuration history and projection of configured `metadata`/`data` fields. Separate modules supply PostgreSQL revision history and explicitly approved selected changes. Organization-specific applicability and complete control qualification remain open.
 
 Policies are opt-in. A logger configured with `policyRegistry` evaluates its normalized event after mandatory redaction and before signing or appending. Without a registry, existing redaction and event behavior continue. Future outbox/retry/dead-letter integrations must consume the resulting minimized event rather than persisting the original input.

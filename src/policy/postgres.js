@@ -1,7 +1,8 @@
 'use strict';
+const { optionsFor } = require('../options');
 
 const { createPolicyRegistry } = require('../policy');
-const { assertSafeIdentifier } = require('../transports/shared');
+const { assertSafeIdentifier, guardPostgresClient } = require('../transports/shared');
 const { deepFreeze } = require('../validation');
 
 function table(schema, name) {
@@ -9,7 +10,8 @@ function table(schema, name) {
   return '"' + schema + '"."' + name + '"';
 }
 
-function buildPostgresPolicySchema({schemaName='public',tableName='audit_policy_history'}={}) {
+function buildPostgresPolicySchema(options = {}) {
+  const {schemaName='public',tableName='audit_policy_history'} = optionsFor(options,['schemaName', 'tableName'],'Policy schema');
   const name = table(schemaName,tableName);
   return `CREATE TABLE IF NOT EXISTS ${name} (
     revision integer PRIMARY KEY CHECK (revision BETWEEN 1 AND 256),
@@ -47,7 +49,8 @@ function timeoutLimit(value) {
   return value;
 }
 
-function createPostgresPolicyHistory({pool,authorize,schemaName='public',tableName='audit_policy_history',statementTimeoutMs,lockTimeoutMs}={}) {
+function createPostgresPolicyHistory(options = {}) {
+  const {pool,authorize,schemaName='public',tableName='audit_policy_history',statementTimeoutMs,lockTimeoutMs} = optionsFor(options,['pool', 'authorize', 'schemaName', 'tableName', 'statementTimeoutMs', 'lockTimeoutMs'],'Policy history');
   if (typeof pool?.connect !== 'function' || typeof authorize !== 'function') throw new TypeError('Policy history requires a pool and authorization');
   if (statementTimeoutMs !== undefined) timeoutLimit(statementTimeoutMs);
   if (lockTimeoutMs !== undefined) timeoutLimit(lockTimeoutMs);
@@ -62,6 +65,7 @@ function createPostgresPolicyHistory({pool,authorize,schemaName='public',tableNa
     }
   }
   const timeoutStatement = timeoutExpressions.length ? `SELECT ${timeoutExpressions.join(', ')}` : null;
+  const lockScope = `auditweaver:policy-history:v1:${schemaName}.${tableName}`;
   async function identity(action, credentials) {
     try { return ref(await authorize(action, credentials)); }
     catch { throw new Error('Policy history authorization denied'); }
@@ -69,9 +73,18 @@ function createPostgresPolicyHistory({pool,authorize,schemaName='public',tableNa
   async function use(work) {
     let client;
     let failed = false;
-    try { client = await pool.connect(); return await work(client); }
+    let unguard = () => {};
+    try {
+      client = await pool.connect();
+      unguard = guardPostgresClient(client, () => { failed = true; });
+      return await work(client);
+    }
     catch { failed = true; throw new Error('Policy history operation failed; reconcile using the revision ID'); }
-    finally { if (client) client.release(failed); }
+    finally {
+      if (client) {
+        try { client.release(failed); } finally { unguard(); }
+      }
+    }
   }
   return Object.freeze({
     async activate({revisionId,expectedRevision,reasonCode,policy}, credentials) {
@@ -82,24 +95,55 @@ function createPostgresPolicyHistory({pool,authorize,schemaName='public',tableNa
       const validated = createPolicyRegistry().register(policy);
       const normalized = JSON.stringify({id:validated.id,version:validated.version,rules:validated.rules});
       return use(async client => {
-        await client.query('BEGIN');
-        if (timeoutStatement) await client.query(timeoutStatement, [...timeoutValues]);
-        // Locking serializes the first append as well as later optimistic revisions.
-        await client.query(`LOCK TABLE ${name} IN SHARE ROW EXCLUSIVE MODE`);
-        const {rows} = await client.query(select);
-        const restored = restore(rows);
-        const prior = rows.find(row=>row.revision_id===revisionId);
-        if (prior) {
-          if (prior.revision!==expectedRevision+1 || prior.content_hash!==validated.contentHash || prior.actor_ref!==actor || prior.reason_code!==reasonCode) throw new Error('Revision conflict');
-        } else {
-          if (expectedRevision !== rows.length) throw new Error('Revision conflict');
-          restored.register(JSON.parse(normalized));
-          restored.activate(validated.id,validated.version);
-          await client.query(`INSERT INTO ${name} (revision,revision_id,actor_ref,reason_code,content_hash,policy_json) VALUES ($1,$2,$3,$4,$5,$6)`,
-            [rows.length+1,revisionId,actor,reasonCode,validated.contentHash,normalized]);
+        let begun = false, commitSent = false;
+        try {
+          await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+          begun = true;
+          if (timeoutStatement) await client.query(timeoutStatement, [...timeoutValues]);
+          // Transaction advisory lock serializes activations without requiring table-lock privileges.
+          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockScope]);
+          const {rows} = await client.query(select);
+          const restored = restore(rows);
+          const prior = rows.find(row=>row.revision_id===revisionId);
+          if (prior) {
+            if (prior.revision!==expectedRevision+1 || prior.content_hash!==validated.contentHash || prior.actor_ref!==actor || prior.reason_code!==reasonCode) throw new Error('Revision conflict');
+          } else {
+            if (expectedRevision !== rows.length) throw new Error('Revision conflict');
+            restored.register(JSON.parse(normalized));
+            restored.activate(validated.id,validated.version);
+            await client.query(`INSERT INTO ${name} (revision,revision_id,actor_ref,reason_code,content_hash,policy_json) VALUES ($1,$2,$3,$4,$5,$6)`,
+              [rows.length+1,revisionId,actor,reasonCode,validated.contentHash,normalized]);
+          }
+          commitSent = true;
+          await client.query('COMMIT');
+          begun = false;
+          return deepFreeze({revision:expectedRevision+1,revisionId,contentHash:validated.contentHash});
+        } catch (err) {
+          if (begun && !commitSent) { try { await client.query('ROLLBACK'); } catch { /* discard on release */ } }
+          throw err;
         }
-        await client.query('COMMIT');
-        return deepFreeze({revision:expectedRevision+1,revisionId,contentHash:validated.contentHash});
+      });
+    },
+    async latestRevision(credentials) {
+      await identity('read',credentials);
+      return use(async client => {
+        let rows;
+        if (timeoutStatement) {
+          await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+          try {
+            await client.query(timeoutStatement, [...timeoutValues]);
+            ({rows} = await client.query(`SELECT COALESCE(MAX(revision), 0) AS latest FROM ${name}`));
+            await client.query('COMMIT');
+          } catch (err) {
+            try { await client.query('ROLLBACK'); } catch { /* discard on release */ }
+            throw err;
+          }
+        } else {
+          ({rows} = await client.query(`SELECT COALESCE(MAX(revision), 0) AS latest FROM ${name}`));
+        }
+        const latest = Number(rows?.[0]?.latest);
+        if (!Number.isSafeInteger(latest) || latest < 0 || latest > 256) throw new Error('Invalid revision state');
+        return latest;
       });
     },
     async load(credentials) {
@@ -107,10 +151,15 @@ function createPostgresPolicyHistory({pool,authorize,schemaName='public',tableNa
       return use(async client => {
         let rows;
         if (timeoutStatement) {
-          await client.query('BEGIN');
-          await client.query(timeoutStatement, [...timeoutValues]);
-          ({rows} = await client.query(select));
-          await client.query('COMMIT');
+          await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+          try {
+            await client.query(timeoutStatement, [...timeoutValues]);
+            ({rows} = await client.query(select));
+            await client.query('COMMIT');
+          } catch (err) {
+            try { await client.query('ROLLBACK'); } catch { /* discard on release */ }
+            throw err;
+          }
         } else {
           ({rows} = await client.query(select));
         }

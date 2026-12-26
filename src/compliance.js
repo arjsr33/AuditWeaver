@@ -1,4 +1,5 @@
 'use strict';
+const { optionsFor } = require('./options');
 
 const CONSUMER_REQUEST_TYPES = Object.freeze([
   'delete', 'correct', 'know', 'access', 'portability', 'restrict_processing',
@@ -124,6 +125,28 @@ function normalizeClassification(classification) {
     throw new TypeError('Unsupported audit classification');
   }
   return classification;
+}
+
+function validateEvidenceOptions({compliance,retention,consumerRequest}) {
+  if (compliance!=null) {
+    const options=optionsFor(compliance,['jurisdictions','purposeCode','basisHints','policyVersion'],'Compliance');
+    if (options.basisHints!==undefined) optionsFor(options.basisHints,Object.keys(COMPLIANCE_PROFILES),'Basis hints');
+    if (options.jurisdictions!==undefined && (!Array.isArray(options.jurisdictions) ||
+      new Set(options.jurisdictions).size!==options.jurisdictions.length ||
+      options.jurisdictions.some(key=>typeof key!=='string' || !Object.hasOwn(COMPLIANCE_PROFILES,key)))) {
+      throw new TypeError('Unsupported or duplicate jurisdictions');
+    }
+  }
+  if (retention!=null) {
+    const options=optionsFor(retention,['key','duration','retainUntil','legalHold','note','policyVersion'],'Retention');
+    if (options.duration!==undefined) {
+      if (options.retainUntil!==undefined) throw new TypeError('Provide one retention duration or end time');
+      optionsFor(options.duration,['years','months','days','hours'],'Retention duration');
+      addDuration(new Date('2026-01-01T00:00:00Z'),options.duration);
+    }
+    if (options.legalHold!==undefined && typeof options.legalHold!=='boolean') throw new TypeError('Invalid retention legalHold');
+  }
+  if (consumerRequest!=null) optionsFor(consumerRequest,['type','phase','correlationId','channel','decision','denialReason','requestedAt','respondedAt'],'Consumer request');
 }
 
 function resolvePreset(classification, overrides = {}) {
@@ -266,6 +289,6 @@ function validateRetentionPolicies(retentionPolicies) {
 
 module.exports = {
   COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES, STARTER_RETENTION_POLICIES,
-  normalizeClassification, normalizeConsumerRequest, resolvePreset, resolveRetention,
+  validateEvidenceOptions, normalizeClassification, normalizeConsumerRequest, resolvePreset, resolveRetention,
   summarizeConsumerRequestMetrics, validateRetentionPolicies
 };
