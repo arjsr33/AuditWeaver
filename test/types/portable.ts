@@ -40,3 +40,8 @@ aw.createMsSqlOutbox(server).captureInTransaction(session,input);
 aw.createMongoDbOutbox(mongo).transaction(input,h=>h.query('SELECT 1'));
 // @ts-expect-error No ignored worker options
 aw.createMariaDbOutboxWorker({...delivery,pool:maria,retentionDayz:1});
+
+declare const postgresCapture: aw.PostgresOutboxOptions;
+aw.createPostgresOutbox({...postgresCapture, maxStoredEvents:100, batchAdmission:true});
+// @ts-expect-error SQL control batching uses PostgreSQL-specific command acknowledgements.
+aw.createMySqlOutbox({pool:mysql,maxStoredEvents:10,batchAdmission:true});

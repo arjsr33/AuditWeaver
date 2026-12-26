@@ -222,10 +222,10 @@ function deferredIntents(eventRegistry) {
 }
 
 const captureKeys = ['pool','tableName','schemaName','maxEvents','maxBytes','maxStoredEvents','maxStoredBytes',
-  'statementTimeoutMs','lockTimeoutMs','eventRegistry'];
+  'statementTimeoutMs','lockTimeoutMs','eventRegistry','batchAdmission'];
 function createPostgresOutbox(options = {}) {
   const { pool, tableName = 'audit_outbox', schemaName = 'public', maxEvents = 100, maxBytes = 262144,
-  maxStoredEvents, maxStoredBytes, statementTimeoutMs, lockTimeoutMs, policyAdmission, eventRegistry } =
+  maxStoredEvents, maxStoredBytes, statementTimeoutMs, lockTimeoutMs, batchAdmission = false, policyAdmission, eventRegistry } =
     optionsFor(options, [...captureKeys,'policyAdmission'],'PostgreSQL outbox');
   assertRegistry(eventRegistry);
   if (!pool || typeof pool.connect !== 'function') throw new TypeError('PostgreSQL outbox requires a dedicated pg pool interface');
@@ -239,6 +239,9 @@ function createPostgresOutbox(options = {}) {
   if (lockTimeoutMs !== undefined) positiveLimit(lockTimeoutMs, 86400000);
   if (policyAdmission !== undefined && !isOutboxPolicyAdmission(policyAdmission)) throw new TypeError('Outbox policy admission must come from the policy binding factory');
   const capacityLimited = maxStoredEvents !== undefined || maxStoredBytes !== undefined;
+  if (typeof batchAdmission !== 'boolean' || (batchAdmission && !capacityLimited)) {
+    throw new TypeError('batchAdmission requires a boolean and a retained quota when enabled');
+  }
   const table = `"${schemaName}"."${tableName}"`;
   const queueTable = `"${schemaName}"."${tableName}_queue"`;
   const selectRows = `SELECT delivery_id, transaction_id, is_primary, content_hash, LEFT(intent_json,4097) AS intent_json FROM ${table}`;
@@ -251,6 +254,18 @@ function createPostgresOutbox(options = {}) {
     }
   }
   const timeoutStatement = timeoutExpressions.length ? `SELECT ${timeoutExpressions.join(', ')}` : null;
+
+  // Only these fixed control commands are eligible for simple-query batching.
+  // Identifiers and integer millisecond settings have already been validated.
+  // User data remains bound separately, after LOCK has acquired a fresh snapshot boundary.
+  const beginCommand = 'BEGIN ISOLATION LEVEL READ COMMITTED';
+  const lockCommand = `LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE`;
+  const controls = [beginCommand];
+  if (statementTimeoutMs !== undefined) controls.push(`SET LOCAL statement_timeout = ${statementTimeoutMs}`);
+  if (lockTimeoutMs !== undefined) controls.push(`SET LOCAL lock_timeout = ${lockTimeoutMs}`);
+  controls.push(lockCommand);
+  const setup = controls.join('; ');
+  const expected = controls.map(command => command.split(' ',1)[0]);
 
   async function admissionFor(transaction, deferred = false) {
     if (!policyAdmission) return null;
@@ -365,14 +380,24 @@ function createPostgresOutbox(options = {}) {
         return running;
       };
       const perform = async () => { try {
-        const begin = await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-        if (begin?.command !== 'BEGIN') throw error('AUDIT_OUTBOX_BEGIN_UNKNOWN', transaction.transactionId, 'unknown');
-        begun = true;
+        if (batchAdmission) {
+          const results = await client.query(setup);
+          // A transport returning only the last command cannot confirm setup.
+          // On partial/unknown setup the outer handler discards the checkout.
+          if (!Array.isArray(results) || results.length !== expected.length ||
+            expected.some((command,i) => results[i]?.command !== command)) {
+            throw error('AUDIT_OUTBOX_BEGIN_UNKNOWN', transaction.transactionId, 'unknown');
+          }
+          begun = true;
+        } else {
+          const begin = await client.query(beginCommand);
+          if (begin?.command !== 'BEGIN') throw error('AUDIT_OUTBOX_BEGIN_UNKNOWN', transaction.transactionId, 'unknown');
+          begun = true;
+          checkCancelled();
+          if (timeoutStatement) await client.query(timeoutStatement, [...timeoutValues]);
+          if (capacityLimited) await client.query(lockCommand);
+        }
         checkCancelled();
-        if (timeoutStatement) await client.query(timeoutStatement, [...timeoutValues]);
-        // This real database lock covers the admission check and all admitted writes.
-        // Every writer must use the same configured quota; external bypasses remain host-owned.
-        if (capacityLimited) await client.query(`LOCK TABLE ${table} IN SHARE ROW EXCLUSIVE MODE`);
         let receipts;
         if (after) {
           // Serialize competing retries without persisting a fake intent. A

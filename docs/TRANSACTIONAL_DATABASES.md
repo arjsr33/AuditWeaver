@@ -9,8 +9,8 @@ Existing 0.1.x direct installations can retain their tables, grants and configur
 | `Postgres` | [PostgreSQL deployment and upgrades](TRANSACTIONAL_OPERATIONS.md) | PostgreSQL 17.12. Use its existing API and schema version. |
 | `MySql` | [InnoDB, mysql2 and verified TLS](SQL_OPERATIONS.md) | 8.0.42 |
 | `MariaDb` | [InnoDB, MariaDB connector](SQL_OPERATIONS.md) | 10.11.20 and 11.4.13. Separate CI jobs guard both series. |
-| `MsSql` | [SQL Server driver, locking and snapshot settings](SQL_OPERATIONS.md) | 2022 build 16.0.4305.5 and 2019 build 15.0.4520.7. The latter used 2019 binaries on a 2022 container base. Confirm the complete 2019 image in CI. |
-| `MongoDb` | [Replica set, sessions and collection permissions](MONGODB_OPERATIONS.md) | 7.0.50, single writable member. No standalone, sharded or election coverage. |
+| `MsSql` | [SQL Server driver, locking and snapshot settings](SQL_OPERATIONS.md) | 2022 build 16.0.4305.5 and 2019 build 15.0.4520.7. The 2019 run used the complete Microsoft Linux image filesystem in a private network namespace. |
+| `MongoDb` | [Replica set, sessions and collection permissions](MONGODB_OPERATIONS.md) | 7.0.50. Single-member transaction tests and a separate three-voter election drill. Transactional capture requires a replica set. Sharding is unqualified. |
 
 ## Public API for the four additional engines
 
@@ -81,3 +81,16 @@ Quiesce writers and workers. Capture the [reference](../examples/database-contin
 `verifyXSnapshot({ ...connection, keys, batchSize, expectedDigest })` checks every event signature, genesis and subsequent chain link and all twelve indexed values in stream/sequence keyset order. Default pages have 64 rows, 256 KiB per envelope, 16 MiB maximum page budget and one million events. Missing history, including a purged chain prefix, fails full-chain verification. Verify retained archives and boundary evidence separately. Snapshot support depends on engine settings and server transaction lifetime.
 
 The continuity reference additionally compares ordered counts and hashes for the seven logical tables. It excludes physical storage, indexes, grants, identity generators and lock metadata. `maxEvents` limits rows per table. Use complete schemas with all seven tables. `compareXContinuityReferences` returns `{match,changed}`. A trusted prior comparison detects changes since that checkpoint. It cannot prove pre-checkpoint completeness, restore missing keys or demonstrate provider failover. HMAC key holders can forge evidence.
+
+## Physical recovery and promotion
+
+Use the source checkout and disposable services only. The linked setup guides specify the supported driver and permissions. On restore, keep writers and workers fenced until the database state, policy revisions, keys, outstanding claims and hold records agree with an independent reference. Reconcile uncertain work with the original stable identifiers. Never create new delivery IDs to retry an uncertain operation.
+
+| Local drill | What was verified | Operational limit |
+| --- | --- | --- |
+| PostgreSQL 17.12 | Physical base backup and promotion after synchronous remote apply | The former writer was stopped before promotion |
+| MySQL 8.0.42 and MariaDB 11.4.13 | Verified TLS, cold file copies after clean or abrupt shutdown, log-coordinate catch-up and manual promotion | Quiesced application traffic. Asynchronous lag can lose acknowledged work |
+| SQL Server 2022 | Native checksummed backup, restore to another database, CHECKDB, synchronized role change and reverse replication | Manual read-scale availability group. No automatic failover or cluster manager tested |
+| MongoDB 7.0.50 | Physical restore and election after killing the primary in a three-voter set | One machine, no cross-site outage |
+
+The four new recovery fixtures compare seven logical tables or collections, reconcile interrupted claims, verify historical keys and replay, check holds and resume signing. These drills used synthetic data and temporary storage. They do not establish a production recovery-point or recovery-time guarantee. Rehearse an off-host restore with the intended storage, topology and workload. The full commands are in the source checkout under `test/integration/resilience/`.

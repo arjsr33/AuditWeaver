@@ -101,7 +101,9 @@ jobs:
         run: node test/integration/recovery/run.js
       - name: Verify bounded retained-outbox capacity on the provisioned PostgreSQL
         if: matrix.node == 22
-        run: node scripts/benchmark-capacity.js
+        run: |
+          node scripts/benchmark-capacity.js
+          node scripts/benchmark-contention.js --batch-admission
         env:
           AUDIT_INTEGRATION: '1'
       - name: Measure retained capacity, delivery and verification on four transactional engines
@@ -135,6 +137,47 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Qualify SQL roles and authenticated MongoDB replica set permissions
         run: node test/integration/permissions/run.js
+
+  physical-recovery:
+    name: Physical recovery and promotion (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: mysql
+            image: mysql:8.0
+          - engine: mariadb
+            image: mariadb:11.4
+          - engine: mssql
+            image: mcr.microsoft.com/mssql/server:2022-latest
+          - engine: mongo
+            image: mongo:7
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Test physical restore and replicated recovery on disposable services
+        env:
+          AUDIT_INTEGRATION: '1'
+          ENGINE: ${{ matrix.engine }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker pull "$IMAGE"
+          case "$ENGINE" in
+            mysql|mariadb)
+              node test/integration/resilience/innodb.js "$ENGINE"
+              node test/integration/resilience/innodb.js "$ENGINE" --crash
+              ;;
+            mongo|mssql) node "test/integration/resilience/$ENGINE.js" ;;
+            *) exit 1 ;;
+          esac
 
   alternate-sql:
     name: Alternate SQL qualification (${{ matrix.engine }})

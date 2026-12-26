@@ -265,10 +265,9 @@ function createPostgresLifecycle(options = {}) {
       progress: `"${schemaName}"."${progressTableName}"`,
       streams: `"${schemaName}"."${streamTableName}"`
     };
-    // Index-backed anti-joins without casting indexed UUID columns or OR predicates.
+    // The smaller progress/head probes still use their native UUID indexes.
     const uuidExpr = `CASE WHEN e.event_id ~ '${UUID_REGEX}' THEN e.event_id::uuid END`;
-    protection=`AND NOT EXISTS (SELECT 1 FROM ${outboxTables.outbox} o WHERE o.delivery_id = ${uuidExpr})
-      AND NOT EXISTS (SELECT 1 FROM ${outboxTables.progress} p WHERE p.delivery_id = ${uuidExpr})
+    protection=`AND NOT EXISTS (SELECT 1 FROM ${outboxTables.progress} p WHERE p.delivery_id = ${uuidExpr})
       AND NOT EXISTS (SELECT 1 FROM ${outboxTables.progress} p2 WHERE p2.event_id = ${uuidExpr})
       AND NOT EXISTS (SELECT 1 FROM ${outboxTables.streams} s WHERE s.last_event_id = ${uuidExpr})`;
   }
@@ -412,11 +411,26 @@ function createPostgresLifecycle(options = {}) {
         if (held?.rows?.[0]?.held !== true) {
           if (guard) await client.query('SET LOCAL row_security = off');
           const tenantPredicate = singleTenant ? 'e.tenant_id IS NULL' : 'e.tenant_id = $1';
-          const selected = await client.query(`SELECT e.event_id, e.event_json FROM ${auditTable} e WHERE ${tenantPredicate} AND e.legal_hold = FALSE AND e.retention_until <= $2
-            AND NOT EXISTS (SELECT 1 FROM ${registry} h WHERE h.target_table = $4 AND h.scope_kind = $5 AND h.tenant_id IS NOT DISTINCT FROM $1 AND h.kind = 'hold' AND h.event_id = e.event_id
-              AND NOT EXISTS (SELECT 1 FROM ${registry} r WHERE r.target_table = h.target_table AND r.scope_kind = h.scope_kind AND r.tenant_id IS NOT DISTINCT FROM h.tenant_id AND r.hold_id = h.hold_id AND r.kind = 'release'))
-            ${protection}
-            ORDER BY e.created_at, e.event_id LIMIT $3`, [scope.tenantId, scope.cutoff, scope.limit, target, scope.scopeKind]);
+          const eligible = `${tenantPredicate} AND e.legal_hold = FALSE AND e.retention_until <= $2`;
+          const unheld = `NOT EXISTS (SELECT 1 FROM ${registry} h WHERE h.target_table = $4 AND h.scope_kind = $5 AND h.tenant_id IS NOT DISTINCT FROM $1 AND h.kind = 'hold' AND h.event_id = e.event_id
+              AND NOT EXISTS (SELECT 1 FROM ${registry} r WHERE r.target_table = h.target_table AND r.scope_kind = h.scope_kind AND r.tenant_id IS NOT DISTINCT FROM h.tenant_id AND r.hold_id = h.hold_id AND r.kind = 'release'))`;
+          // Canonical UUID output under C collation matches exactly the lower-case UUID
+          // spellings accepted by the previous guard. Filter retained sources first.
+          // OFFSET 0 keeps this narrow anti-join ahead of the remaining eligibility checks.
+          // Fetch large envelopes only for the bounded winners, in the same snapshot.
+          const candidates = guard ? `SELECT e.event_id, e.event_json FROM ${auditTable} e JOIN (
+              SELECT e.event_id, e.created_at FROM (
+                SELECT e.event_id, e.created_at FROM ${auditTable} e WHERE ${eligible}
+                  AND NOT EXISTS (SELECT 1 FROM ${outboxTables.outbox} o
+                    WHERE o.delivery_id::text COLLATE "C" = e.event_id)
+                OFFSET 0
+              ) e WHERE ${unheld} ${protection}
+              ORDER BY e.created_at, e.event_id LIMIT $3
+            ) picked ON picked.event_id = e.event_id
+            ORDER BY picked.created_at, picked.event_id` :
+            `SELECT e.event_id, e.event_json FROM ${auditTable} e WHERE ${eligible}
+              AND ${unheld} ORDER BY e.created_at, e.event_id LIMIT $3`;
+          const selected = await client.query(candidates, [scope.tenantId, scope.cutoff, scope.limit, target, scope.scopeKind]);
           if (!Array.isArray(selected?.rows)) throw new Error('Invalid lifecycle candidate result');
           for (const row of selected.rows) {
             const event = deepFreeze(snapshotJson(JSON.parse(row.event_json), { maxBytes: maxEventBytes, rejectUnsafeKeys: true }));

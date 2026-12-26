@@ -148,9 +148,11 @@ test('PostgreSQL outbox: atomic capture, rollback, concurrent replay, mismatch a
     await pool.query(buildPostgresOutboxSchema('quota_outbox', schemaName));
     const quota = createPostgresOutbox({ pool, tableName: 'quota_outbox', schemaName,
       maxStoredEvents: 1, maxStoredBytes: 65536, statementTimeoutMs: 1000, lockTimeoutMs: 1000 });
+    const groupedQuota = createPostgresOutbox({ pool, tableName: 'quota_outbox', schemaName, batchAdmission:true,
+      maxStoredEvents: 1, maxStoredBytes: 65536, statementTimeoutMs: 1000, lockTimeoutMs: 1000 });
     const admissions = Array.from({ length: 4 }, request);
     let admittedWork = 0;
-    const capacityRace = await Promise.allSettled(admissions.map((descriptor) => quota.transaction(descriptor, async (tx) => {
+    const capacityRace = await Promise.allSettled(admissions.map((descriptor,i) => (i % 2 ? quota : groupedQuota).transaction(descriptor, async (tx) => {
       admittedWork++;
       await tx.query(`INSERT INTO ${businessTable} (id, body) VALUES ($1, $2)`, [descriptor.transactionId, 'capacity-admitted']);
     })));
@@ -160,6 +162,9 @@ test('PostgreSQL outbox: atomic capture, rollback, concurrent replay, mismatch a
       assert.equal(rejected.reason.code, 'AUDIT_OUTBOX_STORED_CAPACITY_EXCEEDED');
     }
     const winner = admissions[capacityRace.findIndex((result) => result.status === 'fulfilled')];
+    assert.equal((await groupedQuota.transaction(winner, () => assert.fail('Batched replay ran work'))).status, 'already_committed');
+    await assert.rejects(groupedQuota.transaction(request(), () => assert.fail('Batched overflow ran work')),
+      {code:'AUDIT_OUTBOX_STORED_CAPACITY_EXCEEDED'});
     assert.equal((await quota.transaction(winner, () => assert.fail('Full-quota replay ran work'))).status, 'already_committed');
     assert.equal((await pool.query(`SELECT delivery_id FROM "${schemaName}"."quota_outbox"`)).rowCount, 1);
 

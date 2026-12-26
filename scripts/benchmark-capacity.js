@@ -45,7 +45,8 @@ async function main() {
   const key = randomBytes(32);
   const streamId = randomUUID();
   const workers = [];
-  const report = { budget: BUDGET, node: process.version, driver: require('pg/package.json').version,
+  const batchAdmission = process.argv.includes('--batch-admission');
+  const report = { batchAdmission, budget: BUDGET, node: process.version, driver: require('pg/package.json').version,
     fixture: { captures: BUDGET.captures, concurrency: BUDGET.concurrency, warmup: 0, rssSampleIntervalMs: 10 }, results: {} };
   const bodyMarker = 'synthetic-business-body-not-permitted-in-audit-';
   const body = bodyMarker + 'x'.repeat(480);
@@ -79,7 +80,7 @@ async function main() {
     await pool.query(`CREATE TABLE ${table('business')} (id UUID PRIMARY KEY, body TEXT NOT NULL)`);
     await pool.query(`CREATE TABLE ${table('byte_business')} (id UUID PRIMARY KEY, body TEXT NOT NULL)`);
     report.results.empty = await sizes();
-    const outbox = createPostgresOutbox({ pool, schemaName, tableName: 'outbox', maxStoredEvents: BUDGET.maxStoredEvents,
+    const outbox = createPostgresOutbox({ pool, schemaName, tableName: 'outbox', batchAdmission, maxStoredEvents: BUDGET.maxStoredEvents,
       maxStoredBytes: BUDGET.maxStoredBytes, statementTimeoutMs: 5000, lockTimeoutMs: 5000 });
     const requests = Array.from({ length: BUDGET.captures }, request);
     let businessExecutions = 0;
@@ -139,7 +140,7 @@ async function main() {
     check(pressureWork === 0, 'CAPACITY_REPLAY_RAN_BUSINESS_WORK');
     check(Number((await pool.query(`SELECT COUNT(*) AS count FROM ${table('business')}`)).rows[0].count) === BUDGET.captures, 'CAPACITY_BUSINESS_DUPLICATE');
 
-    const byteOutbox = createPostgresOutbox({ pool, schemaName, tableName: 'byte_outbox', maxStoredEvents: 1024,
+    const byteOutbox = createPostgresOutbox({ pool, schemaName, tableName: 'byte_outbox', batchAdmission, maxStoredEvents: 1024,
       maxStoredBytes: BUDGET.independentByteLimit, statementTimeoutMs: 5000, lockTimeoutMs: 5000 });
     let byteAdmitted = 0;
     let byteRejected = 0;

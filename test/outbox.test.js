@@ -377,3 +377,26 @@ test('transaction ownership rejects direct control, multiple statements and unsa
   assert.match(schema, /CREATE TRIGGER "safe_outbox_immutable" BEFORE UPDATE ON "safe_schema"\."safe_outbox"/);
   assert.equal(/DELETE/u.test(schema), false);
 });
+
+test('opt-in batched admission validates settings, fences the data query and discards ambiguous checkouts', async () => {
+  const id = transaction();
+  const {pool} = fakePool();
+  assert.throws(()=>createPostgresOutbox({pool,batchAdmission:true}),/retained quota/u);
+  for(const invalid of [1,'true',null,{}]) {
+    assert.throws(()=>createPostgresOutbox({pool,batchAdmission:invalid,maxStoredEvents:1}),/boolean/u);
+  }
+  const calls=[];
+  for(const ack of [undefined,{command:'LOCK'},[{command:'BEGIN'}],[{command:'BEGIN'},{command:'SET'},{command:'SET'},{command:'ROLLBACK'}]]) {
+    let destroyed;
+    const broken = {connect:async()=>({
+      query:async sql=>{calls.push(sql);return ack;},
+      release:flag=>{destroyed=flag;}
+    })};
+    const store=createPostgresOutbox({pool:broken,maxStoredBytes:512,statementTimeoutMs:1234,lockTimeoutMs:120,batchAdmission:true});
+    await assert.rejects(store.transaction(id,()=>assert.fail('unconfirmed setup')), {code:'AUDIT_OUTBOX_BEGIN_UNKNOWN'});
+    assert.equal(destroyed,true);
+  }
+  assert.equal(calls.length,4);
+  for(const sql of calls) assert.equal(sql,
+    'BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout = 1234; SET LOCAL lock_timeout = 120; LOCK TABLE "public"."audit_outbox" IN SHARE ROW EXCLUSIVE MODE');
+});

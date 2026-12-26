@@ -42,9 +42,8 @@ function synchronize(file, source, { version, date, summary, upgrade }) {
 function checkDocs(write = false) {
   const manifest = require('../package.json');
   const changes = read('CHANGELOG.md');
-  // The separate development workspace has an internal RC version. Its guides
-  // describe the public build. Never rewrite them to point to the private RC.
-  const version = stable.test(manifest.version) ? manifest.version : /^## (\d+\.\d+\.\d+) - /mu.exec(changes)?.[1];
+  const version = manifest.version;
+  assert(stable.test(version), 'Use a stable package version for release documentation');
   const lock = require('../package-lock.json');
   assert.equal(lock.version, manifest.version);
   assert.equal(lock.packages[''].version, manifest.version);

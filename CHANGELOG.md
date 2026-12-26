@@ -11,6 +11,8 @@ See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#ve
 ### Added
 
 - Add opt-in same-database capture, policy history, provisional signing, workers, authorized lifecycle operations and snapshot comparison for MySQL, MariaDB, SQL Server and MongoDB replica sets. Review [setup, permissions and tested boundaries](docs/TRANSACTIONAL_DATABASES.md) before installing any new objects.
+- Add opt-in PostgreSQL quota setup batching and narrow protected purge selection before fetching signed envelopes. No changes to existing DDL or grants.
+- Add physical restore and replicated recovery tests for all four new transactional backends. See the [qualification boundaries](docs/TRANSACTIONAL_DATABASES.md#physical-recovery-and-promotion).
 - Report role-specific direct storage readiness and offer bounded expiry batches and driver-specific operation timeouts.
 
 - Enable `redaction.scrubSecretValues` on a direct logger to detect selected credential formats before signing.

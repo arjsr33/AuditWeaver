@@ -2560,3 +2560,31 @@ withSchema('N3: multi-table restore continuity reference helper detects missing 
     await pool.query(`DROP SCHEMA IF EXISTS ${s} CASCADE`).catch(() => {});
   }
 });
+
+withSchema('protected purge filters mixed tenants, holds and outbox references before applying a small limit',async ({pool,schemaName,table})=>{
+  const key=randomBytes(32), tenantId=id();
+  const at=new Date('2025-01-01T00:00:00.000Z');
+  await pool.query(api.buildPostgresLifecycleSchema({schemaName}));
+  const outbox=api.createPostgresOutbox({pool,schemaName,eventRegistry:registry});
+  const saved=request({tenantId});
+  await outbox.transaction(saved,()=>{});
+  const worker=api.createPostgresOutboxWorker({pool,schemaName,eventRegistry:registry,streamId:id(),
+    integrityKey:key,keyId:'k',serviceName:'mixed',retentionDays:1,retentionPolicyVersion:'r1',now:()=>at});
+  try { assert.equal((await worker.runOnce()).succeeded,1); } finally { await worker.close(); }
+  const storage=new api.PostgresAuditTransport({client:pool,schemaName});
+  const logger=api.createAuditLogger({integrityKey:key,transport:storage,now:()=>new Date('2025-02-01T00:00:00Z')});
+  const log=tenant=>logger.log({eventType:'record.created',tenantId:tenant,retention:{retainUntil:'2025-03-01T00:00:00Z'}});
+  const held=await log(tenantId),other=await log(id()),a=await log(tenantId),b=await log(tenantId);
+  await logger.close();
+  const lifecycle=api.createPostgresLifecycle({pool,schemaName,protectOutbox:{},authorize:()=>true,verify:e=>api.verifyEvent(e,key)});
+  await lifecycle.placeHold({tenantId,holdId:'protect',eventId:held.eventId,reasonCode:'review',policyVersion:'p1'});
+  const purge=runId=>lifecycle.purge({tenantId,runId,cutoff:'2026-12-20T00:00:00.000Z',limit:1,reasonCode:'expired',policyVersion:'p1'});
+  const first=await purge('first');
+  assert.equal(first.deletedCount,1);
+  assert.deepEqual(await purge('first'),first);
+  const second=await purge('second');
+  assert.deepEqual([first.boundaries[0].eventId,second.boundaries[0].eventId],[a.eventId,b.eventId].sort());
+  assert.equal((await purge('third')).deletedCount,0);
+  const retained=(await pool.query(`SELECT event_id FROM ${table('audit_events')} ORDER BY event_id`)).rows.map(row=>row.event_id);
+  assert.deepEqual(retained,[other.eventId,held.eventId,saved.intent.deliveryId].sort());
+});

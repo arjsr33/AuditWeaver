@@ -26,6 +26,8 @@ Start with the [developer guide](https://github.com/arjsr33/AuditWeaver/blob/mai
 | Apply a policy, query a tenant, export evidence or diagnose failures | [API and operations reference](docs/API_GUIDE.md) |
 | Follow a real business change through durable capture and an authorized history endpoint | [Express and PostgreSQL walkthrough](docs/APPLICATION_INTEGRATION.md) |
 
+For same-database capture, review the [tested recovery paths](docs/TRANSACTIONAL_DATABASES.md#physical-recovery-and-promotion) and [optional PostgreSQL quota batching](docs/OUTBOX.md#postgresql-quota-admission-under-load) before rollout.
+
 ## Versions and upgrades
 
 | npm version | Notes dated (UTC) | What changed | Upgrade guidance |

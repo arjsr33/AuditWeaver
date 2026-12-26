@@ -325,7 +325,7 @@ export interface PostgresOutbox<Single extends boolean=false> {
   reconcile(input:OutboxTransaction<Single>):Promise<{status:'committed'|'not_observed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
 }
 export interface PostgresOutboxOptions<Single extends boolean=boolean> {eventRegistry?:OutboxEventRegistry<Single>;pool:{connect(): Promise<PostgresClientLike & {release(destroy?:boolean):void}>};
-  schemaName?:string; tableName?:string; maxBytes?:number; maxEvents?:number; maxStoredEvents?:number; maxStoredBytes?:number; statementTimeoutMs?:number; lockTimeoutMs?:number}
+  schemaName?:string; tableName?:string; maxBytes?:number; maxEvents?:number; maxStoredEvents?:number; maxStoredBytes?:number; batchAdmission?:boolean; statementTimeoutMs?:number; lockTimeoutMs?:number}
 export function createPostgresOutbox<Single extends boolean=false>(options:PostgresOutboxOptions<Single>):PostgresOutbox<Single>;
 export function prepareOutboxIntent(input:OutboxIntent,eventRegistry?:OutboxEventRegistry):Readonly<OutboxIntent>;
 export function buildPostgresOutboxSchema(tableName?:string, schemaName?:string):string;
@@ -695,7 +695,7 @@ export type DatabaseOutbox<Tx,Single extends boolean,Mongo extends boolean> =
       {status:'already_committed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
 };
 type ShareOptions<T> = Omit<T,'pool'|'schemaName'>;
-type CaptureOptions<S extends boolean> = ShareOptions<PostgresOutboxOptions<S>>;
+type CaptureOptions<S extends boolean> = Omit<ShareOptions<PostgresOutboxOptions<S>>,'batchAdmission'>;
 type Binding<A> = {policyHistory:OutboxPolicyHistory<A>;policyCredentials:A;policyRevision:PolicyRevision};
 type SignerOptions<S extends boolean> = ShareOptions<Parameters<typeof createPostgresTransactionSigner<S>>[0]>;
 type PolicyOptions<A> = ShareOptions<Parameters<typeof createPostgresPolicyHistory<A>>[0]>;
