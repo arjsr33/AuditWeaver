@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const { fork } = require('node:child_process');
 const { randomBytes, randomUUID: id } = require('node:crypto');
 const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
 const { driver, withCluster } = require('./innodb-fixture');
 const api = require('auditweaver');
 
@@ -155,6 +156,23 @@ async function prepare(engine,ctx) {
   return {rolledBack,historical,delivered,prepared,pending,keys,settings,hold,revision,current,before,claim};
 }
 
+// A raw DATETIME from a driver may be interpreted in the host time zone.
+// The worker uses UTC on the promoted or restored database. Wait for that
+// same clock, without altering the lease or synthesizing a later time.
+async function waitForLease(ctx, claim) {
+  const deadline = performance.now() + 10000;
+  for (;;) {
+    const rows = await ctx.query(
+      'SELECT p.lease_until <= UTC_TIMESTAMP(3) AND q.available_at <= UTC_TIMESTAMP(3) AS eligible ' +
+      'FROM outbox_progress p JOIN audit_outbox_queue q ON q.delivery_id=p.delivery_id ' +
+      'WHERE p.delivery_id=? AND p.lease_token=?', [claim.delivery_id,claim.lease_token]);
+    assert.equal(rows.length,1);
+    if (Number(rows[0].eligible) === 1) return;
+    assert.ok(performance.now() < deadline,'Prepared delivery did not become eligible');
+    await delay(25);
+  }
+}
+
 async function resume(ctx,proof) {
   const {rolledBack,historical,delivered,prepared,pending,keys,settings,hold,revision,current,before,claim} = proof;
   const {tenantId} = hold;
@@ -187,7 +205,8 @@ async function resume(ctx,proof) {
   const queue = await ctx.query('SELECT delivery_id FROM audit_outbox_queue ORDER BY capture_order');
   assert.deepEqual(Array.from(queue,r=>r.delivery_id),[prepared,pending,fresh].map(row=>row.intent.deliveryId));
   const started = performance.now();
-  await issue(ctx,{...settings,now:()=>new Date(Math.max(Date.now(),+claim.lease_until+1))},3);
+  await waitForLease(ctx,claim);
+  await issue(ctx,settings,3);
   const reconciliationMs = Math.round(performance.now()-started);
   const [resumed] = await ctx.query('SELECT * FROM outbox_progress WHERE delivery_id=?',[prepared.intent.deliveryId]);
   assert.equal(resumed.status,'succeeded');

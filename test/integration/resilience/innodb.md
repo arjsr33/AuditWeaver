@@ -19,6 +19,8 @@ Each successful command emits one JSON record. Retain the server and image versi
 4. Stop the writer cleanly or, in `--crash` mode, kill its database process. Confirm that it stopped before detaching the replica, resetting replication and enabling writes. Validate and resume on the promoted server.
 5. Stop the promoted server. Stream the entire stopped original datadir into an independent, empty datadir. Start a fresh server on that physical copy. The crash case exercises InnoDB recovery from the unclean image. Repeat the same continuity, replay and delivery checks there.
 
+After confirming the restored queue order, the drill waits up to ten seconds for the database UTC clock to reach both the original lease deadline and the queue availability time. The claim must still have the original lease token. The reconciliation timing includes this wait. The drill never rewrites a lease or advances the worker clock.
+
 On both targets the script compares all seven evidence table manifests, checks the business rows, rejects a missing historical key and wrong external digest, confirms a held tenant blocks purge, reconciles the lost acknowledgement and rejects conflicting replay. It appends a fresh operation, verifies capture order, reuses the original prepared content after lease expiry, checks signed sequence and receipts, and verifies five unique events with an empty queue. The restart clock is advanced to at least the lease deadline plus one millisecond. Receipt reconciliation is checked against the active stream. Both streams are included in whole-table verification.
 
 ## Scope of the evidence
