@@ -38,7 +38,7 @@ function workerForStore(engine, options, store) {
   const { key, keyId, streamId, policyResolver, authorizeRecovery, warnPending, maxEvents, maxBytes,
     maxAttempts, leaseMs, maxElapsedMs, groupLimit, clock, preparer, prepareClaim, preparedContent,
     verifyDeliveredJson, signBatch, retryTime, validHead, receipt: makeReceipt } = createWorkerCore(options, failure, failures);
-  let streamFault = false, closed = false, running = null, unknownOutcomes = 0;
+  let streamFault = false, queueFault = false, closed = false, running = null, unknownOutcomes = 0;
   const now = options.now ? async () => new Date(clock()) : tx => tx.now();
   const invalidStream = () => failure('AUDIT_WORKER_STREAM_INVALID');
   const lostLease = () => failure('AUDIT_WORKER_LEASE_LOST', 'unknown');
@@ -175,7 +175,7 @@ function workerForStore(engine, options, store) {
         const ids = selected.map(row => uuid(row.delivery_id));
         const { sources, progress } = await lockedRows(tx, ids, selected);
         if (checkStream) await streamHead(tx);
-        let remaining = bytes;
+        let remaining = bytes, conflicts = 0;
         const items = [], drop = [], leases = [], deferred = new Map();
         function defer(id, instant) {
           const at = instant.getTime();
@@ -184,8 +184,19 @@ function workerForStore(engine, options, store) {
         }
         for (const queued of selected) {
           const id = queued.delivery_id, source = sources.get(id), previous = progress.get(id);
-          if (!source || source.capture_order !== queued.capture_order ||
-              (previous && previous.status !== 'pending')) throw failure('AUDIT_WORKER_SOURCE_INVALID');
+          // Queue rows are scheduling hints. Remove only rows proven to be
+          // terminal or genuinely orphaned under these same locks/snapshot.
+          if (previous?.status === 'succeeded' || previous?.status === 'quarantined' || (!source && !previous)) {
+            drop.push(id);
+            continue;
+          }
+          if (!source || source.capture_order !== queued.capture_order || (previous && previous.status !== 'pending')) {
+            // Preserve disputed live work for an authorized repair. Move it
+            // aside so it cannot abort unrelated claims behind it.
+            defer(id, new Date(+timestamp + leaseMs));
+            conflicts++;
+            continue;
+          }
           if (previous && (previous.next_attempt_at > timestamp || previous.lease_until > timestamp)) {
             defer(id, new Date(Math.max(+previous.next_attempt_at, +previous.lease_until)));
             continue;
@@ -220,7 +231,7 @@ function workerForStore(engine, options, store) {
         for (const [at, keys] of deferred) {
           if (await tx.update('queue', { delivery_id: keys }, { available_at: new Date(at) }) !== keys.length) throw lostLease();
         }
-        return { items };
+        return { items, conflicts, advanced: drop.length > 0 || deferred.size > 0 };
       });
     } catch (error) {
       if (isError(error, 'AUDIT_WORKER_STREAM_INVALID')) streamFault = true;
@@ -303,6 +314,7 @@ function workerForStore(engine, options, store) {
     uuid(id);
     await refresh();
     return transaction(async tx => {
+      await beforeQueue(tx);
       const { source, row } = await single(tx, id);
       if (!row || !source) return Object.freeze({ deliveryId: id, status: 'not_observed' });
       return row.status === 'succeeded' ? verifiedReceipt(tx, row, source) : receipt(row);
@@ -313,6 +325,7 @@ function workerForStore(engine, options, store) {
   // was lost, a succeeded receipt must still match both source and signed evidence.
   async function settle(item, error) {
     return transaction(async tx => {
+      await beforeQueue(tx);
       const { row, source, queued } = await single(tx, item.deliveryId);
       if (row?.status === 'succeeded') return verifiedReceipt(tx, row, source);
       if (!queued || !row || row.status !== 'pending' || row.lease_token !== item.token) throw lostLease();
@@ -354,11 +367,17 @@ function workerForStore(engine, options, store) {
     if (streamFault) return deepFreeze({ ...result, unknown: 1 });
     try { await refresh(); }
     catch { return deepFreeze({ ...result, unknown: 1 }); }
-    let slots = maxEvents;
+    // A maintenance-only slice should not look like an empty queue. Cap
+    // extra claims even if concurrent writers continually add stale entries.
+    let slots = maxEvents, maintenance = 4;
     while (slots && result.bytes < maxBytes && !streamFault) {
-      const { items, unknown } = await claim(maxBytes - result.bytes, slots, slots === maxEvents);
+      const { items, unknown, conflicts, advanced } = await claim(maxBytes - result.bytes, slots, slots === maxEvents);
       if (unknown) { result.unknown += unknown; break; }
-      if (!items.length) break;
+      if (conflicts) { queueFault = true; result.unknown += conflicts; }
+      if (!items.length) {
+        if (advanced && maintenance-- > 0) continue;
+        break;
+      }
       slots -= items.length;
       const delivered = await complete(items.filter(item => item.token));
       let index = 0;
@@ -377,7 +396,7 @@ function workerForStore(engine, options, store) {
     let reachable = false, workerReady = false;
     try {
       ({ reachable, workerReady } = await store.readiness());
-      if (workerReady && !closed && !streamFault) {
+      if (workerReady && !closed && !streamFault && !queueFault) {
         await transaction(tx => streamHead(tx));
         await refresh();
         return Object.freeze({ reachable, workerReady, ready: true });
@@ -428,7 +447,8 @@ function workerForStore(engine, options, store) {
 
   return Object.freeze({
     ...initialization(engine, store, 'worker'), health, recover, reconcile,
-    ...operations({ transaction, failure, allow, now, warnPending, unknown: () => unknownOutcomes, projectCode }),
+    ...operations({ transaction, failure, allow, now, warnPending, unknown: () => unknownOutcomes, projectCode,
+      beforeQueue, engine, onRepaired: () => { queueFault = false; } }),
     runOnce() {
       if (closed) return Promise.reject(failure('AUDIT_WORKER_CLOSED'));
       if (running) return Promise.reject(failure('AUDIT_WORKER_BACKPRESSURE'));

@@ -86,7 +86,7 @@ function statements(execute,defs,{ms,maria,schema,lockTimeoutMs,external}) {
     return {target:table(name),columns,key,col,kind,bind,filter,run};
   }
   async function find(entity,where={},options={}) {
-    const {order=[],after,limit=100,lock,skipLocked,maxEventBytes}=options;
+    const {order=[],after,limit=100,lock,skipLocked,maxEventBytes,nowait}=options;
     if(!Number.isSafeInteger(limit)||limit<1)throw new TypeError('Invalid SQL page size');
     const {target,columns,col,kind,filter,run}=statement(entity);
     const sort=order.map(s=>({k:s.replace(/^-/u,''),desc:s.startsWith('-')}));
@@ -107,7 +107,11 @@ function statements(execute,defs,{ms,maria,schema,lockTimeoutMs,external}) {
     });
     // Immutable source rows need only a shared lock against compaction.
     const share=entity==='outbox';
-    const hints=ms&&external&&share?current:ms&&lock?' WITH ('+(share?'REPEATABLEREAD':'UPDLOCK')+', ROWLOCK'+(skipLocked?', READPAST':'')+')':'';
+    // Repair confirms absent identities through their unique indexes. A
+    // scan on a tiny table could instead wait on an unrelated locked row.
+    const probe=Object.keys(where).length?' WITH (NOWAIT, FORCESEEK)':' WITH (NOWAIT)';
+    const hints=ms&&external&&share?current:ms&&lock?' WITH ('+(share?'REPEATABLEREAD':'UPDLOCK')+', ROWLOCK'+(skipLocked?', READPAST':'')+')':
+      ms&&nowait?probe:ms&&skipLocked?' WITH (READPAST, ROWLOCK)':'';
     const locking=!ms&&external&&share?current:!ms&&lock?(share&&!maria?' FOR SHARE':' FOR UPDATE')+(skipLocked?' SKIP LOCKED':''):'';
     const {rows}=await run('SELECT '+(ms?'TOP ('+limit+') ':'')+fields.join(',')+' FROM '+target+hints+
       filter(where,sort,after)+by+(ms?'':' LIMIT '+limit)+locking);

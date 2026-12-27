@@ -1,10 +1,11 @@
 'use strict';
 
-// Versioned PostgreSQL 100,000-row query-plan recorder (v2.0.0).
+// Versioned PostgreSQL 100,000-row query-plan recorder (v2.1.0).
 // Plan-only synthetic scale fixture: padded seed rows measure PostgreSQL query plans and buffer I/O only
 // and are NEVER presented as genuine signed audit evidence (use scripts/benchmark-transactional.js for that).
 //
 // Modification history vs Round 1 recorder (v1.0.0):
+// - v2.1.0: Repeat the protected selection with mixed and direct-only eligible data.
 // - v2.0.0: Updated `compact` SQL selector from `SELECT p.delivery_id FROM` to
 //   `SELECT o.transaction_id, p.delivery_id FROM` to capture Round 2+ whole-transaction
 //   atomic compaction, and strictly asserts all 8 expected SQL operations are captured and measured.
@@ -15,7 +16,7 @@ const { resolve } = require('node:path');
 const { Pool } = require('pg');
 const api = require('..');
 
-const RECORDER_VERSION = '2.0.0';
+const RECORDER_VERSION = '2.1.0';
 const EXPECTED_OPERATIONS = Object.freeze([
   'iteration16_claim',
   'claim',
@@ -181,8 +182,24 @@ async function main() {
       plans: {}
     };
     try {
-      for (const name of EXPECTED_OPERATIONS) {
-        const [sql, values] = statements.get(name);
+      // Each distribution has 100k expired events. Maintain all retained replay
+      // identities while changing how many audit rows are unrelated direct events.
+      result.purgeDistributions = {};
+      for (const name of [...EXPECTED_OPERATIONS,'mixed','direct']) {
+        const extra = name === 'mixed' || name === 'direct';
+        if (extra) {
+          // Rebuild synthetic audit rows only. No real audit history is updated.
+          await q('TRUNCATE '+t('audit_events'));
+          const interval = name === 'mixed' ? 20 : 1;
+          await q(`INSERT INTO ${t('audit_events')} (event_id, stream_id, sequence_number, event_type, classification, service_name, tenant_id, created_at, retention_until, legal_hold, event_json)
+            SELECT CASE WHEN capture_order % $3 = 0 THEN gen_random_uuid()::text ELSE delivery_id::text END,
+              $1, capture_order, 'record.created', 'general', 'plan', $2,
+              '2021-01-01'::timestamptz + capture_order * interval '1 ms', '2021-01-02', false,
+              json_build_object('pad', repeat('x', 1000))::text
+            FROM ${t('audit_outbox')} ORDER BY capture_order LIMIT 100000`, [stream, tenantId, interval]);
+          await q('VACUUM ANALYZE '+t('audit_events'));
+        }
+        const [sql, values] = statements.get(extra?'protected_purge':name);
         const args = (values || []).slice();
         if (name === 'snapshot_next') { args[1] = stream; args[2] = 134; }
         const times = [];
@@ -208,7 +225,9 @@ async function main() {
           });
         }
         const median = [...times].sort((a, b) => a.ms - b.ms)[1];
-        result.plans[name] = { observedMs: times.map((entry) => entry.ms), median };
+        if (extra || name === 'protected_purge') assert.equal(median.rows,extra?100:0);
+        const group = extra ? result.purgeDistributions : result.plans;
+        group[name] = { observedMs: times.map((entry) => entry.ms), median };
       }
     } finally {
       await client.query('ROLLBACK');

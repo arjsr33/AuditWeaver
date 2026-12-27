@@ -4,8 +4,9 @@ const assert=require('node:assert/strict');
 const {randomBytes,randomUUID}=require('node:crypto');
 const {createSqlStore,buildSqlSchema}=require('../../../src/portable/sql-store');
 const direct=require('../../../src/transports/sql');
+const api=require('auditweaver');
 
-// Each invocation provisions an isolated database and six non-owner logins.
+// Each invocation provisions an isolated database and non-owner logins for six scopes.
 // Do not surface driver errors from account provisioning in CI output.
 async function sqlPermissions(engine,{pool,sql,rootOptions}) {
   const ms=engine==='mssql',maria=engine==='mariadb';
@@ -14,7 +15,7 @@ async function sqlPermissions(engine,{pool,sql,rootOptions}) {
   const id='aw_'+randomBytes(6).toString('hex');
   const database=id+'_roles';
   const db=ms?'['+database+']':'\x60'+database+'\x60';
-  const sessions=[],users=[];
+  const sessions=[],users=[],roles=[];
   const query=(client,statement)=>ms?client.request().batch(statement):client.query(statement);
   const open=async(config={})=>{
     const opts={...rootOptions,database,...config};
@@ -49,11 +50,55 @@ async function sqlPermissions(engine,{pool,sql,rootOptions}) {
   try {
     await query(pool,'CREATE DATABASE '+db);
     created=true;
-    if(ms)await query(pool,'ALTER DATABASE '+db+' SET ALLOW_SNAPSHOT_ISOLATION ON');
-    const admin=await open();
+    if(ms) {
+      await query(pool,'ALTER DATABASE '+db+' SET READ_COMMITTED_SNAPSHOT ON');
+      await query(pool,'ALTER DATABASE '+db+' SET ALLOW_SNAPSHOT_ISOLATION OFF');
+    }
+    let admin=await open();
     await query(admin,direct['build'+label+'Schema']());
     for(const part of ['outbox','worker','policy','lifecycle']) {
       for(const batch of buildSqlSchema(engine,part).split('\n-- auditweaver:batch\n'))await query(admin,batch);
+    }
+
+    // Readiness checks must not run the queued action, even as a test probe.
+    async function checkWorker(client,expected) {
+      const input=ms?{pool:client,sql}:{pool:client,databaseName:database};
+      const state=await api['check'+label+'Readiness'](input);
+      assert.equal(state.readReady,true);
+      assert.equal(state.writeReady,true);
+      assert.equal(state.workerReady,expected);
+      const worker=api['create'+label+'OutboxWorker']({...input,integrityKey:randomBytes(32),keyId:'a',
+        serviceName:'permission',streamId:randomUUID(),retentionDays:1,retentionPolicyVersion:'v1'});
+      try {
+        assert.deepEqual(await worker.health(),{reachable:true,workerReady:expected,ready:expected});
+      } finally {await worker.close();}
+      return state;
+    }
+    if(ms) {
+      // GN-07. RCSI is not the qualified locking mode. Successful direct
+      // reads and independent capture remain available without snapshots.
+      const unsupported=await checkWorker(admin,false);
+      assert.equal(unsupported.captureReady,true);
+      assert.equal(unsupported.snapshotReady,false);
+      assert.equal(unsupported.ready,false);
+      await admin.close();
+      sessions.pop();
+      await query(pool,'ALTER DATABASE '+db+' SET READ_COMMITTED_SNAPSHOT OFF');
+      admin=await open();
+      assert.equal((await checkWorker(admin,true)).snapshotReady,false);
+      await query(pool,'ALTER DATABASE '+db+' SET ALLOW_SNAPSHOT_ISOLATION ON');
+      assert.equal((await checkWorker(admin,true)).snapshotReady,true);
+      const createIndex='CREATE UNIQUE INDEX aw_primary_tx ON dbo.audit_outbox(transaction_id) WHERE is_primary=';
+      await query(admin,'DROP INDEX aw_primary_tx ON dbo.audit_outbox');
+      await query(admin,createIndex+'0');
+      assert.equal((await checkWorker(admin,false)).captureReady,false);
+      await query(admin,'DROP INDEX aw_primary_tx ON dbo.audit_outbox');
+      await query(admin,createIndex+'1');
+      assert.equal((await checkWorker(admin,true)).captureReady,true);
+    }
+    async function grant(table,privileges,recipient) {
+      await query(admin,'GRANT '+privileges+' ON '+(ms?'OBJECT::dbo.['+table+']':
+        (table==='audit_outbox_checks'?'PROCEDURE ':'')+db+'.\x60'+table+'\x60')+' TO '+recipient);
     }
     for(const [role,access] of Object.entries(grants)) {
       const user=id+'_'+role,password='Aw_'+randomBytes(24).toString('hex')+'!';
@@ -65,8 +110,7 @@ async function sqlPermissions(engine,{pool,sql,rootOptions}) {
         if(ms)await query(admin,'CREATE USER ['+user+'] FOR LOGIN ['+user+']');
       } catch {assert.fail('Unable to provision '+label+' role '+role);}
       for(const [table,privileges] of Object.entries(access)) {
-        await query(admin,'GRANT '+privileges+' ON '+(ms?'OBJECT::dbo.['+table+'] TO ['+user+']':
-          (table==='audit_outbox_checks'?'PROCEDURE ':'')+db+'.\x60'+table+"\x60 TO '"+user+"'@'%'"));
+        await grant(table,privileges,ms?'['+user+']':"'"+user+"'@'%'");
       }
       if(ms&&['producer','delivery'].includes(role))await query(admin,'GRANT VIEW DEFINITION ON OBJECT::dbo.audit_outbox TO ['+user+']');
       const client=rolePools[role]=await open({user,password});
@@ -75,6 +119,7 @@ async function sqlPermissions(engine,{pool,sql,rootOptions}) {
       const state=await store.readiness();
       assert.equal(state.reachable,true,label+' '+role);
       assert.deepEqual([state.readReady,state.writeReady,state.captureReady,state.workerReady],capabilities[role],label+' '+role);
+      if(ms)assert.equal(state.snapshotReady,capabilities[role][0],label+' snapshot read for '+role);
       if(role==='writer'||role==='auditor') {
         if(!ms)delete opts.sql;
         const health=await new direct[label+'AuditTransport'](opts).health();
@@ -108,6 +153,42 @@ async function sqlPermissions(engine,{pool,sql,rootOptions}) {
     } finally {
       try {await external.rollback();}
       finally {if(!ms)await external.release();}
+    }
+    if(!ms) {
+      // GN-04. Exercise both inherited privileges and escaped schema names.
+      // The negative fixture differs only by queue DELETE. Confirm each
+      // effective permission on the server and leave the delivery untouched.
+      for(const mode of ['missing','inherited','escaped']) {
+        const user=id+'_'+mode,password='Aw_'+randomBytes(24).toString('hex')+'!';
+        const login="'"+user+"'@'%'";
+        const role=id+'_worker';
+        const recipient=mode==='inherited'?role:login;
+        try {
+          await pool.query('CREATE USER '+login+' IDENTIFIED BY ?',[password]);
+          users.push(user);
+          if(mode==='inherited') {
+            await query(pool,'CREATE ROLE '+role);
+            roles.push(role);
+          }
+          for(const [table,privileges] of Object.entries(grants.delivery)) {
+            const scope=table==='audit_outbox_queue'&&mode!=='inherited'?privileges.replace('DELETE, ',''):privileges;
+            await grant(table,scope,recipient);
+          }
+          if(mode==='inherited') {
+            await query(pool,'GRANT '+role+' TO '+login);
+            await query(pool,'SET DEFAULT ROLE '+role+(maria?' FOR ':' TO ')+login);
+          } else if(mode==='escaped') {
+            await query(pool,'GRANT DELETE ON '+db.replaceAll('_','\\_')+'.* TO '+login);
+          }
+        } catch {assert.fail('Unable to provision '+label+' '+mode+' permission test');}
+        const client=await open({user,password});
+        await checkWorker(client,mode!=='missing');
+        const [row]=await stores.delivery.transaction(tx=>tx.find('queue',{delivery_id},{limit:1}));
+        assert.equal(row?.delivery_id,delivery_id,mode+' probe changed the queue');
+        const checkPermission=()=>query(client,'DELETE FROM audit_outbox_queue WHERE 1=0');
+        if(mode==='missing')await assert.rejects(checkPermission,e=>e.errno===1142);
+        else await checkPermission();
+      }
     }
     await stores.delivery.transaction(async tx=>{
       await tx.lock('stream');
@@ -146,6 +227,7 @@ async function sqlPermissions(engine,{pool,sql,rootOptions}) {
     await Promise.allSettled(sessions.map(client=>ms?client.close():client.end()));
     if(created)await query(pool,'DROP DATABASE '+db);
     for(const user of users)await query(pool,ms?'DROP LOGIN ['+user+']':"DROP USER '"+user+"'@'%'");
+    for(const role of roles)await query(pool,'DROP ROLE '+role);
   }
 }
 module.exports={sqlPermissions};

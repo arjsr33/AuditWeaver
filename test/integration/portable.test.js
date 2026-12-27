@@ -89,8 +89,8 @@ async function exercise(engine,t,{options,engineName,store,host}) {
     const bind=policyRevision=>api['createPolicyBound'+engineName+'Outbox']({...options,eventRegistry,
       policyHistory,policyCredentials,policyRevision});
     const bound=bind(await activate(1,'required'));
-    const tx=request();
-    await bound.transaction(tx,async h=>h.capture(request().intent));
+    const tx=request(),sibling=request().intent;
+    const captured=await bound.transaction(tx,async h=>h.capture(sibling));
     const excluded=bind(await activate(2,'exclude'));
     await assert.rejects(excluded.transaction(request(),noop),{code:'AUDIT_POLICY_SUPPRESSED'});
     assert.equal(await policyHistory.latestRevision(credential),2);
@@ -101,7 +101,7 @@ async function exercise(engine,t,{options,engineName,store,host}) {
       const report=await worker.runOnce();
       assert.equal(report.succeeded,6,JSON.stringify(report));
       const [head]=await inspect('stream');
-      assert.ok(head.last_event_id);
+      assert.equal(head.last_event_id,sibling.deliveryId);
       const [event]=await inspect('audit',{event_id:tx.intent.deliveryId});
       assert.equal(JSON.parse(event.event_json).eventType,'record.created');
       assert.equal((await snapshot()).valid,true);
@@ -110,14 +110,46 @@ async function exercise(engine,t,{options,engineName,store,host}) {
       const first=await lifecycle.compactOutbox(run(),credential);
       assert.equal(first.compactedCount,4);
       await lifecycle.releaseHold(guard,credential);
+      // GN-03: a secondary event at the head protects its entire transaction.
+      const protectedRun=await lifecycle.compactOutbox(run(),credential);
+      assert.equal(protectedRun.compactedCount,0);
+      assert.equal(protectedRun.compactedTransactions,0);
+      const observed=await bound.reconcile(tx);
+      assert.equal(observed.status,'committed');
+      assert.deepEqual(observed.receipts,captured.receipts);
+      for(const receipt of captured.receipts) {
+        assert.equal((await worker.reconcile(receipt.deliveryId)).status,'succeeded');
+      }
+      assert.equal((await bound.transaction(tx,()=>assert.fail('replayed protected group'))).status,'already_committed');
+      assert.equal((await inspect('queue')).length,0);
+      assert.equal((await inspect('progress')).length,2);
+
+      // Advancing the stream unpins the group. A separate tenant hold
+      // must still prevent compaction until explicitly released.
+      const later={...guard,holdId:id()};
+      await lifecycle.placeHold(later,credential);
+      const next=request();
+      await outbox.transaction(next,noop);
+      assert.equal((await worker.runOnce()).succeeded,1);
+      assert.equal((await inspect('stream'))[0].last_event_id,next.intent.deliveryId);
+      assert.equal((await lifecycle.compactOutbox(run(),credential)).compactedCount,0);
+      await lifecycle.releaseHold(later,credential);
       assert.equal((await lifecycle.compactOutbox(run(1),credential)).compactedCount,0);
       const compact=run();
       const done=await lifecycle.compactOutbox(compact,credential);
       assert.equal(done.compactedCount,2);
+      assert.equal(done.compactedTransactions,1);
       assert.deepEqual(await lifecycle.compactOutbox(compact,credential),done);
       assert.equal((await lifecycle.getCompactionRun({runId:compact.runId},credential)).length,2);
-      assert.equal((await inspect('progress')).length,0);
-      assert.equal((await inspect('audit')).length,6);
+      assert.equal((await bound.reconcile(tx)).status,'not_observed');
+      assert.equal((await lifecycle.compactOutbox(run(),credential)).compactedCount,0);
+      assert.equal((await outbox.reconcile(next)).status,'committed');
+      assert.equal((await worker.reconcile(next.intent.deliveryId)).status,'succeeded');
+      assert.equal((await outbox.transaction(next,()=>assert.fail('replayed protected head'))).status,'already_committed');
+      assert.equal((await inspect('queue')).length,0);
+      assert.equal((await inspect('progress')).length,1);
+      assert.equal((await inspect('audit')).length,7);
+      assert.equal((await snapshot()).valid,true);
     } finally {await worker.close();}
   });
 

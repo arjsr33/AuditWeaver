@@ -68,6 +68,11 @@ After an unknown outcome, discard the uncertain connection. Reconcile the origin
 
 ### Later holds and archival
 
+The four portable lifecycle factories accept `timeoutMs` as an alias of `statementTimeoutMs`. Do not supply both. The timeout applies per operation according to the driver. It does not bound the duration of a whole maintenance job. The compaction methods require `protectOutbox` at runtime, including when invoked from TypeScript.
+
+Compaction retains all siblings whenever any delivery is still the last event of any active stream. Advance the stream through ordinary signed work before considering that group again. Keep the last transaction of an idle stream. A later hold or a sibling outside the age boundary continues to exclude the group. Never use an artificial event to force a maintenance pass.
+
+
 Pass `authorize(scope, credentials)` and a synchronous `verify(event)` that checks all historical signing keys. Use the same registry for all maintenance. Scope may be `tenant`, `single_tenant` or `outbox`. Use `placeHold`, `releaseHold`, `purge` and `getRun` with the [lifecycle inputs](LIFECYCLE.md). Keep application roles append-only. Direct purge has no access to later holds. Disable direct expiry when relying on this registry.
 
 Set `protectOutbox: {}` or supply the exact outbox, progress and stream table names for managed delivery. This excludes active references and current heads from purge. Pass bounded `limit` (1–1000), past `cutoff`, `policyVersion`, `reasonCode` and a fresh `runId`. Purge verifies candidate signatures and indexed values, then commits boundaries with the deletion. Use `getRun` to resolve a missing acknowledgement. Review failures and start a new ID only after reconciliation.

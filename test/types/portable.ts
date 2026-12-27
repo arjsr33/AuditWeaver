@@ -45,3 +45,11 @@ declare const postgresCapture: aw.PostgresOutboxOptions;
 aw.createPostgresOutbox({...postgresCapture, maxStoredEvents:100, batchAdmission:true});
 // @ts-expect-error SQL control batching uses PostgreSQL-specific command acknowledgements.
 aw.createMySqlOutbox({pool:mysql,maxStoredEvents:10,batchAdmission:true});
+aw.checkMsSqlReadiness(server).then(state => { const snapshot: boolean = state.snapshotReady; void snapshot; });
+aw.buildMySqlOutboxSchema({tableName:'custom_outbox'});
+aw.buildMariaDbPolicySchema({tableName:'custom_history'});
+aw.createMsSqlLifecycle({...server,timeoutMs:4000,authorize:()=>false,verify:()=>false});
+// @ts-expect-error Do not combine schema aliases.
+aw.buildMySqlOutboxSchema({tableName:'custom_outbox',outboxTableName:'other'});
+// @ts-expect-error Do not combine timeout aliases.
+aw.createMsSqlLifecycle({...server,timeoutMs:4000,statementTimeoutMs:1000,authorize:()=>false,verify:()=>false});

@@ -75,15 +75,26 @@ async function readiness(query,{ms,maria,schema},defs) {
   }
   async function canDelete(name) {
     if(ms)return (await query("SELECT HAS_PERMS_BY_NAME(@p0,'OBJECT','DELETE') AS ok",[qualify(name,schema,true)]))[0]?.ok===1;
-    const grant="GRANTEE=CONCAT(QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',1)),'@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))) AND PRIVILEGE_TYPE='DELETE'";
-    return (await query('SELECT 1 AS ok FROM information_schema.TABLE_PRIVILEGES WHERE '+grant+
-      ' AND TABLE_SCHEMA=COALESCE(?,DATABASE()) AND TABLE_NAME=? UNION ALL SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE '+
-      grant+' AND TABLE_SCHEMA=COALESCE(?,DATABASE()) UNION ALL SELECT 1 FROM information_schema.USER_PRIVILEGES WHERE '+grant,
-    [schema??null,name,schema??null])).length>0;
+    // EXPLAIN checks the pinned connection's effective DELETE privilege, including
+    // active roles and escaped database grants. Never execute even a no-op DELETE.
+    const plan=await query('EXPLAIN DELETE FROM '+qualify(name,schema,false)+' WHERE 1=0',[]);
+    return plan.length>0;
   }
   const direct=await inspect('audit',['stream_id,sequence_number']);
   result.readReady=direct.readReady;
   result.writeReady=direct.writeReady;
+  let lockingReads=!ms;
+  if(ms) {
+    // Snapshot verification and queue claims have distinct database prerequisites.
+    // A missing flag must not invalidate unrelated direct or capture privileges.
+    result.snapshotReady=false;
+    try {
+      const [flags]=await query('SELECT is_read_committed_snapshot_on, snapshot_isolation_state '+
+        'FROM sys.databases WHERE database_id=DB_ID()',[]);
+      lockingReads=flags?.is_read_committed_snapshot_on===false||flags?.is_read_committed_snapshot_on===0;
+      result.snapshotReady=direct.readReady&&flags?.snapshot_isolation_state===1;
+    } catch { /* Insufficient visibility cannot establish these capabilities. */ }
+  }
   const source=await inspect('outbox',ms?['capture_order']:['capture_order','primary_tx']);
   const queue=await inspect('queue',['capture_order']);
   if(!source.transactional||!source.readReady||!queue.transactional||!queue.writeReady)return result;
@@ -95,15 +106,17 @@ async function readiness(query,{ms,maria,schema},defs) {
         "WHERE t.parent_id=OBJECT_ID(@p0,'U') AND t.name=@p1 AND t.is_disabled=0 AND t.is_instead_of_trigger=0 AND e.type_desc='UPDATE'",
       [qualified,derived(name,'_immutable')]);
       if(!triggers.length)return result;
-      const unique=await query("SELECT 1 AS ok FROM sys.indexes i WHERE i.object_id=OBJECT_ID(@p0,'U') AND i.name='aw_primary_tx' "+
+      const unique=await query("SELECT i.filter_definition AS predicate FROM sys.indexes i WHERE i.object_id=OBJECT_ID(@p0,'U') AND i.name='aw_primary_tx' "+
         "AND i.is_unique=1 AND i.is_disabled=0 AND i.has_filter=1 AND INDEX_COL(@p0,i.index_id,1)='transaction_id' AND INDEX_COL(@p0,i.index_id,2) IS NULL",[qualified]);
-      if(!unique.length)return result;
+      // SQL Server serializes the supplied WHERE is_primary=1 predicate as
+      // ([is_primary]=(1)). A differently filtered index cannot enforce replay.
+      if(unique[0]?.predicate!=='([is_primary]=(1))')return result;
     } else {
       const checks=qualify(derived(name,'_checks'),schema,false);
       if(Number((await query('CALL '+checks+'()',[]))[0]?.[0]?.immutable_count)!==1)return result;
     }
     result.captureReady=source.writeReady&&await mutex('capture');
-    if(!direct.transactional||!direct.readReady||!direct.writeReady||!queue.readReady||!queue.updatable||!await canDelete(defs.queue.name))return result;
+    if(!lockingReads||!direct.transactional||!direct.readReady||!direct.writeReady||!queue.readReady||!queue.updatable||!await canDelete(defs.queue.name))return result;
     for(const entity of ['progress','stream']) {
       const info=await inspect(entity);
       if(!info.transactional||!info.readReady||!info.writeReady||!info.updatable)return result;

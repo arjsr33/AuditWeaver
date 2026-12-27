@@ -51,3 +51,18 @@ test('unreachable database checks return explicit false readiness without leakin
   for(const name of ['MySql','MariaDb'])assert.deepEqual(await api['check'+name+'Readiness']({pool:unavailable}),
     {ready:false,captureReady:false,workerReady:false,reachable:false,readReady:false,writeReady:false});
 });
+
+test('builder and lifecycle aliases select the same controls and reject ambiguity',()=>{
+  for(const name of ['MySql','MariaDb','MsSql']){
+    for(const kind of ['Outbox','Policy']){
+      const build=api['build'+name+kind+'Schema'];
+      const config={[kind.toLowerCase()+'TableName']:'custom'};
+      assert.equal(build({tableName:'custom'}),build(config));
+      assert.throws(()=>build({...config,tableName:'custom'}),/one table name/u);
+    }
+  }
+  const config={pool:{getConnection(){}},authorize:()=>false,verify:()=>false};
+  assert.ok(api.createMySqlLifecycle({...config,timeoutMs:100}));
+  assert.throws(()=>api.createMySqlLifecycle({...config,timeoutMs:0}),/timeout/u);
+  assert.throws(()=>api.createMySqlLifecycle({...config,statementTimeoutMs:1,timeoutMs:1}),/one statement timeout/u);
+});

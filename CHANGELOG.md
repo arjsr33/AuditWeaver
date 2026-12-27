@@ -2,7 +2,7 @@
 
 See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#versions-and-upgrades). Dates are UTC.
 
-## 0.1.2 - 2026-12-26
+## 0.1.2 - 2026-12-27
 
 **Highlights.** Optional value scrubbing, supervised delivery, signed evidence access and four more transactional backends.
 
@@ -18,6 +18,13 @@ See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#ve
 - Enable `redaction.scrubSecretValues` on a direct logger to detect selected credential formats before signing.
 - Use `runAuditWorker` with an explicit abort signal or a single batch. Use `summarizeQuarantine` with existing inspection authority.
 - Supply a separate logger and an approved operator reference for authorized tenant queries and exports. Read the [failure and delivery guarantees](docs/API_GUIDE.md#evidence-access-auditing) first.
+
+### Candidate corrections
+
+- Keep a live stream head's entire transaction available for reconciliation. Retry incomplete queue sweeps and clean confirmed orphan and terminal queue entries without discarding live evidence.
+- Check effective queue permissions, SQL Server isolation settings and the primary transaction index. Expose `snapshotReady` separately on SQL Server.
+- Validate witness identities before persistence. Stop cooperative cancellation at the final signed success decision. Poll again after a quarantine-only batch when configured to continue.
+- Require the physical recovery matrix before producing release evidence. Measure protected, mixed and direct-only purge plans before changing deployment limits.
 
 ### Maintenance
 

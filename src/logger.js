@@ -26,7 +26,13 @@ function snapshotInput(input, maxBytes) {
   return safe;
 }
 
+// Internal witness writes use the same normalization, queue and signing path.
+// Validate the policy output before it can advance the stream or reach storage.
+let appendWitness;
 class AuditLogger {
+  static {
+    appendWitness = (logger,input) => logger.#write(input,true);
+  }
   #key;
   #policyRegistry;
   #suppressionSink;
@@ -86,7 +92,9 @@ class AuditLogger {
     Object.freeze(this);
   }
 
-  async log(input = {}) {
+  log(input = {}) { return this.#write(input,false); }
+
+  async #write(input, witness) {
     ensureOutsideSuppressionSink();
     if (this.#closed) throw new Error('AuditLogger is closed');
     if (this.#fault) throw new Error('Audit stream stopped after a persistence failure; reconcile storage and create a new logger', { cause: this.#fault });
@@ -103,6 +111,10 @@ class AuditLogger {
         await observed;
       }
       throw error;
+    }
+    if (witness && (event.actor?.id !== safe.actor.id || event.tenantId !== safe.tenantId ||
+        event.eventType !== safe.eventType || event.outcome?.result !== safe.outcome.result)) {
+      throw new Error('Audit policy must preserve witness identity and outcome');
     }
     this.#pending++;
     const write = this.#tail.then(async () => {
@@ -260,4 +272,4 @@ function validateJurisdictions(value) {
 }
 
 function createAuditLogger(options) { return new AuditLogger(options); }
-module.exports = { AuditLogger, createAuditLogger };
+module.exports = { AuditLogger, createAuditLogger, appendWitness };

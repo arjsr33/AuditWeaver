@@ -37,3 +37,13 @@ test('published rehearsal tolerates exactly its own entirely absent fixture', t 
   put('package-lock.json', {packages});
   assert.throws(() => checkInventory(versions, dir, env));
 });
+
+test('release evidence requires every qualification job, including physical recovery',()=>{
+  const workflow=require('node:fs').readFileSync(join(__dirname,'../.github/workflows/ci.yml'),'utf8');
+  const needs=/^ {2}release-evidence:\s*\n {4}needs: \[([^\]]+)\]/mu.exec(workflow);
+  assert.ok(needs);
+  const jobs=needs[1].split(',').map(job=>job.trim());
+  for(const job of ['package','databases','database-permissions','alternate-sql','physical-recovery','supply-chain']){
+    assert.ok(jobs.includes(job),job);
+  }
+});

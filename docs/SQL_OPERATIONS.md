@@ -41,6 +41,14 @@ The batch delimiter keeps trigger definitions intact. Do not enable unrestricted
 - SQL Server requires a writable application database with `READ_COMMITTED_SNAPSHOT OFF` for the tested `UPDLOCK, ROWLOCK, READPAST` worker path. Enable `ALLOW_SNAPSHOT_ISOLATION ON` on a user database before whole-snapshot verification. This is separate from changing the default read-committed mode. Use local transactions, since distributed transactions do not support the required savepoints. Keep the required SQL Server session settings for filtered indexes and the driver's normal row-count acknowledgements. Trigger creation runs in dedicated batches.
 - In all engines ordinary roles must lack `DROP`, `ALTER`, trigger management and equivalent owner privileges. Update/delete triggers cannot prevent a privileged administrator from truncating a table or disabling a trigger. Prevent `TRUNCATE` through privileges. Re-check trigger definitions, owners, grants, uniqueness and expected indexes after restores.
 
+## Readiness by capability
+
+MySQL and MariaDB use `EXPLAIN DELETE` with a false predicate on the queue to verify effective deletion permission without executing the delete. Active SQL roles and escaped schema grants are supported. Set the intended roles on every pool connection. Missing access or an unavailable plan keeps the worker unready. No test rows are inserted or removed.
+
+On SQL Server the worker requires `READ_COMMITTED_SNAPSHOT OFF` and the generated unique primary-transaction filter. Capture also requires that filter. `checkMsSqlReadiness().snapshotReady` on the awaited result requires a readable audit table and fully enabled `ALLOW_SNAPSHOT_ISOLATION`. This flag is independent of aggregate `ready`. Inspect both when verifying snapshots and running a worker. Missing visibility of database settings leaves affected flags false. Apply isolation changes only under a reviewed deployment plan.
+
+SQL outbox and policy DDL builders also accept `tableName` in place of `outboxTableName` or `policyTableName` respectively. Use exactly one spelling if overriding defaults. Worker schemas have multiple names and retain their distinct options.
+
 ## Runtime privileges
 
 The following grants use default names. Each identity also needs permission to connect to its database and resolve the selected namespace. Grant application DML separately. Avoid inherited administrator roles. `S`, `I`, `U` and `D` mean `SELECT`, `INSERT`, `UPDATE` and `DELETE`.

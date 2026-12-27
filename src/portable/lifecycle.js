@@ -13,7 +13,12 @@ const match=(a,b)=>canonicalStringify(a)===canonicalStringify(b);
 
 function createLifecycle(engine,config) {
   const options=optionsFor(config,[...connectionKeys,'authorize','verify','singleTenant','protectOutbox',
-    'registryTable','tableName','maxEventBytes'],'Lifecycle');
+    'registryTable','tableName','maxEventBytes','timeoutMs'],'Lifecycle');
+  if(options.timeoutMs!==undefined){
+    if(options.statementTimeoutMs!==undefined)throw new TypeError('Choose one statement timeout');
+    options.statementTimeoutMs=options.timeoutMs;
+    delete options.timeoutMs;
+  }
   const {authorize,verify,singleTenant=false,protectOutbox,tableName='audit_events',maxEventBytes=16777216}=options;
   if(typeof authorize!=='function'||typeof verify!=='function'||typeof singleTenant!=='boolean'||
     !Number.isSafeInteger(maxEventBytes)||maxEventBytes<1||maxEventBytes>16777216)throw new TypeError('Invalid lifecycle controls');
@@ -161,8 +166,13 @@ function createLifecycle(engine,config) {
           const owner={scopeKind:signed.tenant_id===null?'single_tenant':'tenant',tenantId:signed.tenant_id};
           if(signed.legal_hold||await held(tx,owner,null)||await held(tx,owner,id)){eligible=false;break;}
         }
+        // A stream head pins every receipt in its source transaction, even
+        // when it is a secondary event. The checks above bind each source ID
+        // to its signed event ID. Check all streams once per eligible group.
         if(eligible) {
-          ids.push(...siblings.map(s=>s.delivery_id));
+          const group=siblings.map(s=>s.delivery_id);
+          if(await exists(tx,'stream',{last_event_id:group}))continue;
+          ids.push(...group);
           compactedTransactions++;
         }
         if(ids.length===scope.limit){mayHaveMore=true;break;}

@@ -110,3 +110,38 @@ test('reject unsafe wiring, recursive reads, invalid references and scope expiry
   await assert.rejects(pending,/interrupted/u);
   assert.deepEqual(sink.records.map(r=>r.outcome.result),['unknown','success','error']);
 });
+
+test('witnesses must preserve the exact operator identity before the first append',async()=>{
+  const {context,logger,options,accessAudit,sink,keys}=await fixture();
+  for(const redaction of [{hashKeys:['id']},{redactKeys:['I-D']},{hashKeys:['i_d']},
+    {maxStringLength:35},{maxObjectKeys:1}]){
+    const witness=createAuditLogger({transport:sink,integrityKey:randomBytes(32),redaction});
+    const config={...options,accessAudit:{...accessAudit,logger:witness}};
+    assert.throws(()=>context.bind(logger,config),/preserve/u);
+    assert.throws(()=>context.bindExporter(logger,{...config,keys}),/preserve/u);
+    assert.throws(()=>context.bindStreamExporter(logger,{...config,keys}),/preserve/u);
+    assert.equal(witness.getCheckpoint(),null);
+  }
+  assert.equal(sink.records.length,0);
+});
+
+test('a late cooperative abort during a successful terminal append cannot reverse success',async()=>{
+  for(const mode of ['query','export','stream']){
+    const {context,logger,run,options,accessAudit,sink,sinkKey,keys,request}=await fixture();
+    const control=new AbortController();
+    const append=sink.append.bind(sink);
+    sink.append=async event=>{
+      await append(event);
+      if(event.outcome.result==='success')control.abort();
+    };
+    const cfg={...options,accessAudit:{...accessAudit,signal:control.signal}};
+    await run(async()=>{
+      if(mode==='query')assert.equal((await context.bind(logger,cfg).query()).length,1);
+      if(mode==='export')assert.match((await context.bindExporter(logger,{...cfg,keys})(request)).content,/canary-query/u);
+      if(mode==='stream')assert.equal((await context.bindStreamExporter(logger,{...cfg,keys})(request,()=>{})).count,1);
+    });
+    assert.equal(control.signal.aborted,true);
+    assert.deepEqual(sink.records.map(r=>r.outcome.result),['unknown','success']);
+    assert.equal(verifyChain(sink.records,sinkKey).valid,true);
+  }
+});

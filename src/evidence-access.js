@@ -2,11 +2,11 @@
 
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { types } = require('node:util');
-const { AuditLogger } = require('./logger');
+const { AuditLogger, appendWitness } = require('./logger');
 const { optionsFor } = require('./options');
 
 const writing = new AsyncLocalStorage();
-const append = AuditLogger.prototype.log;
+const { normalizeOptions } = require('./redaction');
 const checkpoint = AuditLogger.prototype.getCheckpoint;
 const opaque = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
@@ -16,6 +16,11 @@ function evidenceAccess(source, config, authorize, eventType, checkScope) {
     throw new TypeError('Evidence access audit requires a direct AuditLogger');
   }
   checkpoint.call(logger);
+  const privacy = normalizeOptions(logger.redaction);
+  if (privacy.secretKeys.has('id') || privacy.personalKeys.has('id') ||
+      privacy.maxStringLength < 36 || privacy.maxObjectKeys < 2) {
+    throw new TypeError('Witness redaction must preserve the opaque operator ID');
+  }
   if (logger === source || logger.transport === source.transport) throw new TypeError('Use a separate audit sink');
   if (typeof authorize !== 'function' || typeof operatorRef !== 'function') throw new TypeError('Access requires authorization and an operator reference');
   if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
@@ -33,7 +38,7 @@ function evidenceAccess(source, config, authorize, eventType, checkScope) {
       if (typeof id !== 'string' || !opaque.test(id)) throw new TypeError('Expected an opaque operator UUID');
       const record = async result => {
         try {
-          const event = await append.call(logger, {
+          const event = await appendWitness(logger, {
             tenantId: identity.tenantId, eventType, classification: 'data_access',
             actor: { type: 'operator', id }, outcome: { result }
           });
@@ -67,8 +72,11 @@ function evidenceAccess(source, config, authorize, eventType, checkScope) {
         await record('failure');
         throw new Error('Evidence access failed');
       }
+      // The check immediately after the read is the last cooperative cancellation
+      // point. Acknowledged success cannot be cancelled while the sink drains.
       await record('success');
-      check();
+      // A detached operation must still never release data outside its scope.
+      checkScope();
       return result;
     });
   };

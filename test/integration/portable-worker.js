@@ -120,4 +120,4 @@ async function workerCases(engine, { api, options, store, engineName }) {
   }
 }
 
-module.exports = { workerCases };
+module.exports = { workerCases, interrupt };

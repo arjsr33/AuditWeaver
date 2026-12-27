@@ -32,7 +32,7 @@ For same-database capture, review the [tested recovery paths](docs/TRANSACTIONAL
 
 | npm version | Notes dated (UTC) | What changed | Upgrade guidance |
 | --- | --- | --- | --- |
-| [0.1.2](https://www.npmjs.com/package/auditweaver/v/0.1.2) | 2026-12-26 | Optional value scrubbing, supervised delivery, signed evidence access and four more transactional backends. | Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly. |
+| [0.1.2](https://www.npmjs.com/package/auditweaver/v/0.1.2) | 2026-12-27 | Optional value scrubbing, supervised delivery, signed evidence access and four more transactional backends. | Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly. |
 | [0.1.1](https://www.npmjs.com/package/auditweaver/v/0.1.1) | 2026-12-26 | Pseudonym lookup, offline PostgreSQL migration commands and automated release checks. | No schema, grant or key changes from 0.1.0. Keep existing worker settings and historical keys. |
 | [0.1.0](https://www.npmjs.com/package/auditweaver/v/0.1.0) | 2026-12-26 | Registered events, role-aware readiness, worker recovery and stricter validation. | Review the steps below before moving from 0.0.x. |
 | [0.0.3](https://www.npmjs.com/package/auditweaver/v/0.0.3) | 2026-12-21 | Development dependency updates. | Same runtime API as 0.0.2. |

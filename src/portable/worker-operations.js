@@ -24,7 +24,7 @@ async function pages(tx, entity, key, where, visit) {
   }
 }
 
-function operations({ transaction, failure, allow, now, warnPending, unknown, projectCode }) {
+function operations({ transaction, failure, allow, now, warnPending, unknown, projectCode, engine, beforeQueue, onRepaired }) {
   let previousPending = null;
   const summary = (stats, oldest, stamp) => ({
     ...stats, oldestPendingMs: oldest === Infinity ? null : Math.max(0, stamp - oldest),
@@ -109,26 +109,76 @@ function operations({ transaction, failure, allow, now, warnPending, unknown, pr
       const { result, next } = await transaction(async tx => {
         // One transaction, one shared timeout failure budget. On a conflict roll
         // back both phases and leave both cursors at their original positions.
-        const window = (entity, after) => tx.find(entity, {}, { order: ['capture_order'], after, limit: size + 1 });
-        const queued = await window('queue', current.queue);
-        const sources = await window('outbox', current.outbox);
+        // Queue and source scans can finish on different passes. Carry any
+        // unresolved lock or collision to the end of BOTH scans. A final
+        // pass with no local blockers must still schedule a full revisit.
+        await beforeQueue(tx);
+        let revisit = current.revisit ?? false, probes = 16;
+        const ms = engine === 'mssql';
+        const timedOut = error => ms && error?.number === 1222;
+        async function window(entity) {
+          if (current[entity] === null) return [];
+          const settings = { order: ['capture_order'], after: current[entity], limit: size + 1 };
+          try { return await tx.find(entity, {}, { ...settings, nowait: ms }); }
+          catch (error) {
+            if (!timedOut(error)) throw error;
+            revisit = true;
+            return tx.find(entity, {}, { ...settings, skipLocked: true });
+          }
+        }
+        const queued = await window('queue'), sources = await window('outbox');
         const q = queued.slice(0, size), s = sources.slice(0, size);
-        const next = {};
-        if (queued.length > size) next.queue = [q.at(-1).capture_order];
-        if (sources.length > size) next.outbox = [s.at(-1).capture_order];
+        const queue = queued.length > size ? [q.at(-1).capture_order] : null;
+        const outbox = sources.length > size ? [s.at(-1).capture_order] : null;
         const stale = new Set(), missing = [];
-        const lock = { order: ['delivery_id'], lock: true, limit: PAGE };
+
+        // A skipped key is not proof of absence. Confirm omitted keys with
+        // committed reads. SQL Server can also block a reader, so subdivide
+        // failed NOWAIT probes with one shared budget, skipping uncertainty.
+        async function locked(entity, keys, key = 'delivery_id') {
+          const rows = await tx.find(entity, { [key]: keys },
+            { order: ['delivery_id'], lock: true, skipLocked: true, limit: PAGE });
+          const present = new Map(rows.map(row => [row[key], row]));
+          const busy = new Set();
+          async function confirm(absent) {
+            if (!absent.length || engine === 'mongodb') return;
+            if (!probes) {
+              for (const value of absent) busy.add(value);
+              return;
+            }
+            try {
+              const observed = await tx.find(entity, { [key]: absent }, { limit: PAGE, nowait: ms });
+              for (const row of observed) busy.add(row[key]);
+            } catch (error) {
+              if (!timedOut(error)) throw error;
+              probes--;
+              if (absent.length === 1) busy.add(absent[0]);
+              else {
+                const mid = Math.floor(absent.length / 2);
+                await confirm(absent.slice(0, mid));
+                await confirm(absent.slice(mid));
+              }
+            }
+          }
+          await confirm(keys.filter(k => !present.has(k)));
+          if (busy.size) revisit = true;
+          return { present, busy };
+        }
         for (let i = 0; i < q.length; i += PAGE) {
-          const batch = q.slice(i, i + PAGE);
-          const filter = { delivery_id: ids(batch) };
-          const candidates = await tx.find('queue', filter, lock);
-          const source = index(await tx.find('outbox', filter, lock));
-          const progress = index(await tx.find('progress', filter, lock));
+          const keys = ids(q.slice(i, i + PAGE));
+          const candidates = await locked('queue', keys);
+          const source = await locked('outbox', keys);
+          const progress = await locked('progress', keys);
           const remove = [];
-          for (const row of candidates) {
-            const id = row.delivery_id;
-            if (source.get(id)?.capture_order !== row.capture_order ||
-                (progress.has(id) && progress.get(id).status !== 'pending')) {
+          for (const [id, row] of candidates.present) {
+            if (source.busy.has(id) || progress.busy.has(id)) continue;
+            const original = source.present.get(id), state = progress.present.get(id);
+            const terminal = state?.status === 'succeeded' || state?.status === 'quarantined';
+            if (state && !terminal && (state.status !== 'pending' || !original)) {
+              revisit = true;
+              continue;
+            }
+            if (terminal || original?.capture_order !== row.capture_order) {
               stale.add(id);
               remove.push(id);
             }
@@ -138,34 +188,35 @@ function operations({ transaction, failure, allow, now, warnPending, unknown, pr
           }
         }
 
-        let blocked = false;
         for (let i = 0; i < s.length; i += PAGE) {
-          const batch = s.slice(i, i + PAGE);
-          const filter = { delivery_id: ids(batch) };
-          const active = index(await tx.find('queue', filter, lock));
-          const used = await tx.find('queue', { capture_order: batch.map(row => row.capture_order) }, lock);
-          const occupied = new Set(used.map(row => row.capture_order));
-          const candidates = await tx.find('outbox', filter, lock);
-          const progress = index(await tx.find('progress', filter, lock));
-          for (const row of candidates) {
-            const id = row.delivery_id, state = progress.get(id);
-            if ((state && state.status !== 'pending') || active.get(id)?.capture_order === row.capture_order) continue;
-            if (!dryRun && (occupied.has(row.capture_order) || active.has(id))) {
-              // The stale blocker belongs to another queue window. Keep scanning.
-              blocked = true;
+          const batch = s.slice(i, i + PAGE), keys = ids(batch);
+          const active = await locked('queue', keys);
+          const occupied = await locked('queue', batch.map(row => row.capture_order), 'capture_order');
+          const candidates = await locked('outbox', keys);
+          const progress = await locked('progress', keys);
+          for (const [id, row] of candidates.present) {
+            const order = row.capture_order;
+            if (active.busy.has(id) || occupied.busy.has(order) || progress.busy.has(id)) continue;
+            const state = progress.present.get(id);
+            if ((state && state.status !== 'pending') || active.present.get(id)?.capture_order === order) continue;
+            if (!dryRun && (occupied.present.has(order) || active.present.has(id))) {
+              revisit = true;
               continue;
             }
-            missing.push({ delivery_id: id, capture_order: row.capture_order,
+            missing.push({ delivery_id: id, capture_order: order,
               available_at: state ? new Date(Math.max(+state.next_attempt_at, +state.lease_until)) : new Date(0) });
           }
         }
         if (!dryRun) {
           for (let i = 0; i < missing.length; i += PAGE) await tx.insert('queue', missing.slice(i, i + PAGE));
         }
+        const more = Boolean(queue || outbox);
         return { result: { stale: stale.size, missing: missing.length, repaired: dryRun ? 0 : missing.length,
-          pruned: dryRun ? 0 : stale.size, mayHaveMore: Boolean(blocked || next.queue || next.outbox), dryRun }, next };
+          pruned: dryRun ? 0 : stale.size, mayHaveMore: revisit || more, dryRun },
+        next: more ? { queue, outbox, revisit } : {} };
       }, { lockTimeoutMs: 25 }, 0);
       cursors[Number(dryRun)] = next;
+      if (!dryRun && !result.mayHaveMore) onRepaired();
       return Object.freeze(result);
     } catch (error) {
       if (error?.code === 'AUDIT_WORKER_BUSY') return Object.freeze(empty);

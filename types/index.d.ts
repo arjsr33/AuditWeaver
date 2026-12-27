@@ -713,7 +713,7 @@ type CompareContinuity = (before:DatabaseContinuityReference,after:DatabaseConti
 type TenantScope<S extends boolean> = S extends true?{scopeKind:'single_tenant';tenantId:null}:{scopeKind:'tenant';tenantId:string};
 type ScopeAction<S extends boolean> = ({action:'hold'|'release'|'purge'|'read_run'} & TenantScope<S>)|
   {scopeKind:'outbox';tenantId:null;action:'compact_outbox'|'read_compaction_run';includeLegacyUnaged?:true};
-type LifecycleConfig<A,S extends boolean> = {tableName?:string;registryTable?:string;singleTenant?:S;protectOutbox?:OutboxProtection;
+type LifecycleConfig<A,S extends boolean> = ({timeoutMs?:number;statementTimeoutMs?:never}|{timeoutMs?:never;statementTimeoutMs?:number}) & {tableName?:string;registryTable?:string;singleTenant?:S;protectOutbox?:OutboxProtection;
   authorize:(scope:Readonly<ScopeAction<S>>,credentials:A)=>boolean|Promise<boolean>;verify:(event:AuditEvent)=>boolean;maxEventBytes?:number};
 type HoldOf<S extends boolean> = S extends true?SingleTenantLifecycleHold:LifecycleHold;
 type RunRecords = Promise<readonly {readonly kind:'run_started'|'run_failed'|'run_succeeded';readonly evidence:Readonly<JsonObject>}[]>;
@@ -722,7 +722,9 @@ export interface DatabaseLifecycle<A,S extends boolean> {
   releaseHold(input:HoldOf<S>,credentials:A):Promise<Readonly<HoldOf<S> & TenantScope<S> & {kind:'release';target:string}>>;
   purge(input:S extends true?SingleTenantLifecyclePurge:LifecyclePurge,credentials:A):Promise<LifecycleReport<S extends true?null:string>>;
   getRun(input:S extends true?{runId:string}:{tenantId:string;runId:string},credentials:A):RunRecords;
+  /** Requires protectOutbox and outbox-wide authorization. */
   compactOutbox(input:LifecycleOutboxCompaction,credentials:A):Promise<LifecycleCompactionReport>;
+  /** Requires protectOutbox and outbox-wide authorization. */
   getCompactionRun(input:{runId:string},credentials:A):RunRecords;
 }
 type Configuration<C,T,A,R> = {transport?:T;worker?:C & WorkerOptions<R>;signer?:C & SignerOptions<boolean>;
@@ -730,9 +732,9 @@ type Configuration<C,T,A,R> = {transport?:T;worker?:C & WorkerOptions<R>;signer?
   {capture?:C & CaptureOptions<boolean>;policyCapture?:never}|{capture?:never;policyCapture:C & CaptureOptions<boolean> & Binding<A>});
 type ConfigurationResult = ReturnType<typeof validatePostgresAuditConfig> & Readonly<{policyHistory:boolean;lifecycle:boolean}>;
 
-export function buildMySqlOutboxSchema(options?:MySqlNamespace & {outboxTableName?:string}):string;
+export function buildMySqlOutboxSchema(options?:MySqlNamespace & ({outboxTableName?:string;tableName?:never}|{tableName:string;outboxTableName?:never})):string;
 export function buildMySqlOutboxWorkerSchema(options?:MySqlNamespace & {progressTableName?:string;streamTableName?:string}):string;
-export function buildMySqlPolicySchema(options?:MySqlNamespace & {policyTableName?:string}):string;
+export function buildMySqlPolicySchema(options?:MySqlNamespace & ({policyTableName?:string;tableName?:never}|{tableName:string;policyTableName?:never})):string;
 export function buildMySqlLifecycleSchema(options?:MySqlNamespace & {registryTable?:string}):string;
 export function createMySqlOutbox<S extends boolean=false>(options:MySqlConnection & CaptureOptions<S>):DatabaseOutbox<MySqlTransaction,S,false>;
 export function createPolicyBoundMySqlOutbox<A,S extends boolean=false>(options:MySqlConnection & CaptureOptions<S> & Binding<A>):DatabaseOutbox<MySqlTransaction,S,false>;
@@ -749,9 +751,9 @@ export function captureMySqlContinuityReference(options:MySqlConnection & Contin
 export const compareMySqlContinuityReferences:CompareContinuity;
 export function validateMySqlAuditConfig<A=unknown,R=unknown>(input:Configuration<MySqlConnection,ConstructorParameters<typeof MySqlAuditTransport>[0],A,R>):ConfigurationResult;
 
-export function buildMariaDbOutboxSchema(options?:MySqlNamespace & {outboxTableName?:string}):string;
+export function buildMariaDbOutboxSchema(options?:MySqlNamespace & ({outboxTableName?:string;tableName?:never}|{tableName:string;outboxTableName?:never})):string;
 export function buildMariaDbOutboxWorkerSchema(options?:MySqlNamespace & {progressTableName?:string;streamTableName?:string}):string;
-export function buildMariaDbPolicySchema(options?:MySqlNamespace & {policyTableName?:string}):string;
+export function buildMariaDbPolicySchema(options?:MySqlNamespace & ({policyTableName?:string;tableName?:never}|{tableName:string;policyTableName?:never})):string;
 export function buildMariaDbLifecycleSchema(options?:MySqlNamespace & {registryTable?:string}):string;
 export function createMariaDbOutbox<S extends boolean=false>(options:MySqlConnection & CaptureOptions<S>):DatabaseOutbox<MySqlTransaction,S,false>;
 export function createPolicyBoundMariaDbOutbox<A,S extends boolean=false>(options:MySqlConnection & CaptureOptions<S> & Binding<A>):DatabaseOutbox<MySqlTransaction,S,false>;
@@ -768,9 +770,9 @@ export function captureMariaDbContinuityReference(options:MySqlConnection & Cont
 export const compareMariaDbContinuityReferences:CompareContinuity;
 export function validateMariaDbAuditConfig<A=unknown,R=unknown>(input:Configuration<MySqlConnection,ConstructorParameters<typeof MariaDbAuditTransport>[0],A,R>):ConfigurationResult;
 
-export function buildMsSqlOutboxSchema(options?:{schemaName?:string} & {outboxTableName?:string}):string;
+export function buildMsSqlOutboxSchema(options?:{schemaName?:string} & ({outboxTableName?:string;tableName?:never}|{tableName:string;outboxTableName?:never})):string;
 export function buildMsSqlOutboxWorkerSchema(options?:{schemaName?:string} & {progressTableName?:string;streamTableName?:string}):string;
-export function buildMsSqlPolicySchema(options?:{schemaName?:string} & {policyTableName?:string}):string;
+export function buildMsSqlPolicySchema(options?:{schemaName?:string} & ({policyTableName?:string;tableName?:never}|{tableName:string;policyTableName?:never})):string;
 export function buildMsSqlLifecycleSchema(options?:{schemaName?:string} & {registryTable?:string}):string;
 export function createMsSqlOutbox<S extends boolean=false>(options:MsSqlConnection & CaptureOptions<S>):DatabaseOutbox<MsSqlTransaction,S,false>;
 export function createPolicyBoundMsSqlOutbox<A,S extends boolean=false>(options:MsSqlConnection & CaptureOptions<S> & Binding<A>):DatabaseOutbox<MsSqlTransaction,S,false>;
@@ -781,7 +783,7 @@ export function createMsSqlTransactionSigner<S extends boolean>(options:MsSqlCon
   append(tx:MsSqlTransaction,input:OutboxTransaction<S>,additional?:readonly OutboxIntent[]):ReturnType<ReturnType<typeof createPostgresTransactionSigner<S>>['append']>
 };
 export function createMsSqlLifecycle<A,S extends boolean=false>(options:MsSqlConnection & LifecycleConfig<A,S>):DatabaseLifecycle<A,S>;
-export function checkMsSqlReadiness(options:MsSqlConnection & DatabaseTables):Promise<DatabaseReadiness>;
+export function checkMsSqlReadiness(options:MsSqlConnection & DatabaseTables):Promise<DatabaseReadiness & Readonly<{snapshotReady:boolean}>>;
 export function verifyMsSqlSnapshot(options:MsSqlConnection & SnapshotOptions):ReturnType<typeof verifyPostgresSnapshot>;
 export function captureMsSqlContinuityReference(options:MsSqlConnection & ContinuityOptions):Promise<ContinuityResult>;
 export const compareMsSqlContinuityReferences:CompareContinuity;

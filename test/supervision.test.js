@@ -92,3 +92,17 @@ test('quarantine summary is a bounded, freshly authorized sample without row ide
   assert.deepEqual(await summarizeQuarantine(w,auth),{sampled:1,attempts:4,recoveries:1,limitReached:false});
   await assert.rejects(summarizeQuarantine(w,{}),/denied/u);
 });
+
+test('a quarantine-only batch is work and the next poll need not wait for idle backoff',async()=>{
+  const ctrl=new AbortController();
+  let calls=0;
+  const running=runAuditWorker(worker(async()=>{
+    if(++calls===1)return {...idle,quarantined:1};
+    ctrl.abort();
+    return {...idle,succeeded:1};
+  }),{signal:ctrl.signal,idleBaseMs:30000});
+  await next();
+  ctrl.abort();
+  await running;
+  assert.equal(calls,2);
+});

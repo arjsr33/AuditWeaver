@@ -15,6 +15,12 @@ Apply the direct audit schema, outbox schema and worker schema using a migration
 
 With non-default names, set the worker's `outboxTableName` to the producer's `tableName`. Match `progressTableName`, `streamTableName`, `auditTableName` and the SQL namespace across migrations and runtime. Use a single configured namespace. Set a finite pool acquisition timeout, connection timeout and driver operation deadlines. `statementTimeoutMs` and `lockTimeoutMs` are optional. Engine limits differ and these settings do not bound an entire worker run.
 
+### Queue continuity
+
+The worker treats the queue as a schedule. Under the transaction locks or snapshot it can discard a terminal hint or an orphan with neither source nor progress. It can move through up to four extra empty maintenance batches per poll. A disputed live identity is deferred and reported as unknown. The affected worker remains unready until an authorized repair finishes a clean sweep. Investigate source and progress inconsistencies before resuming. Never infer completeness from a zero backlog. A quarantine-only batch triggers an immediate next poll when `exitOnQuarantine` is false.
+
+Repair tracks the source and queue pages independently. A blocker in a later page forces another sweep. SQL repair skips locked rows where supported, then checks whether omitted keys exist before treating them as absent. A skipped or uncertain key needs another pass. SQL Server uses the stream lock before queue operations, including settlement and repair, and bounds failed nonwaiting confirmation probes to 16 per pass. Page and application locks can still defer the pass. MongoDB retries require a fresh transaction snapshot after a write conflict. A dry run never clears a fault.
+
 ### Runtime grants
 
 * Allow reads on `audit_outbox`, reads and inserts on `audit_events`, and reads, inserts and updates on `outbox_progress` and `outbox_streams`. Allow reads, inserts, updates and deletes on `audit_outbox_queue` only within this generation. The worker updates queue availability for retries and leases. Keep ordinary producer and delivery roles unable to update source records, alter schemas or delete signed events.

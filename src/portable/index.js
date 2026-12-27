@@ -16,7 +16,15 @@ const names={outbox:['outboxTableName'],worker:['progressTableName','streamTable
 function build(engine,part,input={}) {
   const allowed=[...names[part],'schemaName'];
   if(engine!=='mssql')allowed.push('databaseName');
+  const alias=part==='outbox'||part==='policy';
+  if(alias)allowed.push('tableName');
   const config=optionsFor(input,allowed,'Schema');
+  if(alias&&config.tableName!==undefined){
+    const key=names[part][0];
+    if(config[key]!==undefined)throw new TypeError('Choose one table name');
+    config[key]=config.tableName;
+    delete config.tableName;
+  }
   if(config.databaseName!==undefined&&config.schemaName!==undefined)throw new TypeError('Choose one namespace');
   return buildSqlSchema(engine,part,config);
 }
@@ -24,6 +32,7 @@ function build(engine,part,input={}) {
 async function readiness(engine,input) {
   const store=createStore(engine,optionsFor(input,storeKeys,'Readiness'));
   const unavailable={ready:false,reachable:false,readReady:false,writeReady:false,captureReady:false,workerReady:false};
+  if(engine==='mssql') unavailable.snapshotReady=false;
   try {
     const result=await store.readiness();
     const flags={};

@@ -416,18 +416,22 @@ function createPostgresLifecycle(options = {}) {
               AND NOT EXISTS (SELECT 1 FROM ${registry} r WHERE r.target_table = h.target_table AND r.scope_kind = h.scope_kind AND r.tenant_id IS NOT DISTINCT FROM h.tenant_id AND r.hold_id = h.hold_id AND r.kind = 'release'))`;
           // Canonical UUID output under C collation matches exactly the lower-case UUID
           // spellings accepted by the previous guard. Filter retained sources first.
-          // OFFSET 0 keeps this narrow anti-join ahead of the remaining eligibility checks.
-          // Fetch large envelopes only for the bounded winners, in the same snapshot.
-          const candidates = guard ? `SELECT e.event_id, e.event_json FROM ${auditTable} e JOIN (
+          // Keep the retained-source anti-join on narrow IDs and times. Test
+          // the remaining protections in order until the page is full. Lateral
+          // subqueries prevent an extra table scan for a handful of envelopes.
+          const candidates = guard ? `SELECT e.event_id, e.event_json FROM (
               SELECT e.event_id, e.created_at FROM (
                 SELECT e.event_id, e.created_at FROM ${auditTable} e WHERE ${eligible}
                   AND NOT EXISTS (SELECT 1 FROM ${outboxTables.outbox} o
                     WHERE o.delivery_id::text COLLATE "C" = e.event_id)
-                OFFSET 0
-              ) e WHERE ${unheld} ${protection}
+                ORDER BY e.created_at, e.event_id OFFSET 0
+              ) e CROSS JOIN LATERAL (
+                SELECT 1 WHERE ${unheld} ${protection} OFFSET 0
+              ) permitted
               ORDER BY e.created_at, e.event_id LIMIT $3
-            ) picked ON picked.event_id = e.event_id
-            ORDER BY picked.created_at, picked.event_id` :
+            ) picked CROSS JOIN LATERAL (
+              SELECT event_id, event_json FROM ${auditTable} WHERE event_id = picked.event_id OFFSET 0
+            ) e ORDER BY picked.created_at, picked.event_id` :
             `SELECT e.event_id, e.event_json FROM ${auditTable} e WHERE ${eligible}
               AND ${unheld} ORDER BY e.created_at, e.event_id LIMIT $3`;
           const selected = await client.query(candidates, [scope.tenantId, scope.cutoff, scope.limit, target, scope.scopeKind]);

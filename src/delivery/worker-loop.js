@@ -41,7 +41,7 @@ async function runAuditWorker(worker, options) {
       if (batch.unknown) throw new Error('Unknown delivery outcome requires reconciliation');
       if (batch.quarantined && exitOnQuarantine) throw new Error('Quarantine requires inspection');
       if (once || signal.aborted) return;
-      if (batch.succeeded) { idle = idleBaseMs; continue; }
+      if (batch.succeeded || batch.quarantined) { idle = idleBaseMs; continue; }
       try { await timers.setTimeout(idle, undefined, { signal }); }
       catch { if (signal.aborted) return; throw new Error('Worker delay failed'); }
       idle = Math.min(idle * 2, idleMaxMs);
