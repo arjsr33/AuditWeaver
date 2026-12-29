@@ -53,3 +53,37 @@ aw.createMsSqlLifecycle({...server,timeoutMs:4000,authorize:()=>false,verify:()=
 aw.buildMySqlOutboxSchema({tableName:'custom_outbox',outboxTableName:'other'});
 // @ts-expect-error Do not combine timeout aliases.
 aw.createMsSqlLifecycle({...server,timeoutMs:4000,statementTimeoutMs:1000,authorize:()=>false,verify:()=>false});
+
+const registration=aw.createOutboxEventRegistry([{eventType:'item.created',action:'create',version:'v2',
+  kind:'create',classification:'general',severity:'medium',results:['success'],purposeCode:'service',
+  jurisdictions:[],retention:{startsAt:'occurredAt',days:365,policyVersion:'r1'},resourceType:'item'}]);
+const info=aw.resolveOutboxEventDefinition(registration,{eventType:'item.created',definitionVersion:'v2',definitionHash:'hash'});
+const resource:string|undefined=info.resourceType;
+// @ts-expect-error hash is mandatory
+aw.resolveOutboxEventDefinition(registration,{eventType:'item.created',definitionVersion:'v2'});
+// @ts-expect-error output is immutable
+info.action='changed';
+const strictDelivery={...options,retentionMode:'registry-only' as const,streamId:'id',registryScanLimit:1000};
+declare const postgres:Parameters<typeof aw.createPostgresOutboxWorker>[0]['pool'];
+aw.createPostgresOutboxWorker({...strictDelivery,pool:postgres}).health().then(h=>h.registryStatus);
+aw.createMySqlOutboxWorker({...strictDelivery,pool:mysql}).runOnce().then(r=>r.code);
+aw.createMariaDbOutboxWorker({...strictDelivery,pool:maria});
+aw.createMsSqlOutboxWorker({...strictDelivery,...server});
+aw.createMongoDbOutboxWorker({...strictDelivery,...mongo});
+aw.createMySqlOutboxWorker({...delivery,pool:mysql,registryCompatibility:'strict'});
+// @ts-expect-error registry-only does not accept fallback
+aw.createMySqlOutboxWorker({...strictDelivery,pool:mysql,retentionDays:1});
+// @ts-expect-error registry-only requires a registry
+aw.createPostgresOutboxWorker({...strictDelivery,pool:postgres,eventRegistry:undefined});
+aw.checkMySqlReadiness({pool:mysql,strictSchema:true}).then(h=>h.schemaChecked);
+aw.checkMariaDbReadiness({pool:maria,strictSchema:true}).then(h=>h.incompatibleColumns);
+aw.checkMsSqlReadiness({...server,strictSchema:true});
+aw.checkMongoDbReadiness({...mongo,strictSchema:true});
+declare const pgClient:aw.PostgresClientLike;
+aw.checkPostgresReadiness({client:pgClient,strictSchema:true});
+new aw.PostgresAuditTransport({client:pgClient,strictSchema:true}).health().then(h=>h.incompatibleColumns);
+new aw.MySqlAuditTransport({pool:mysql,strictSchema:true});
+new aw.MariaDbAuditTransport({pool:maria,strictSchema:true});
+new aw.MsSqlAuditTransport({...server,strictSchema:true});
+declare const col:aw.MongoCollectionLike;
+new aw.MongoDbAuditTransport({collection:col,strictSchema:true});

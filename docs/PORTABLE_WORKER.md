@@ -1,5 +1,7 @@
 # MySQL, MariaDB, SQL Server and MongoDB delivery workers
 
+Check pending revisions with `registryCompatibility: 'strict'` or enable registry-only retention. Both pause valid configuration mismatches before leasing. See [delivery checks](DELIVERY_CHECKS.md).
+
 Use a worker only with an outbox in the **same database** and the same table or collection generation. Start it explicitly. Installing a direct transport does not create queues or start delivery. Existing PostgreSQL workers retain their original implementation and [operating procedures](TRANSACTIONAL_OPERATIONS.md).
 
 ## Setup

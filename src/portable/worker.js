@@ -11,6 +11,7 @@ const { operations } = require('./worker-operations');
 
 const workerKeys = [...new Set([...connectionKeys, ...deliveryKeys, 'outboxTableName',
   'auditTableName', 'progressTableName', 'streamTableName'])];
+const { registryGuard } = require('../delivery/registry-preflight');
 const failures = new WeakSet();
 const publicCodes = new Set([...NONRETRYABLE, 'AUDIT_WORKER_REARMED', 'AUDIT_WORKER_DELIVERY_FAILED',
   'AUDIT_WORKER_POLICY_NOT_READY', 'AUDIT_WORKER_EXHAUSTED', 'AUDIT_WORKER_STREAM_INVALID',
@@ -38,6 +39,7 @@ function workerForStore(engine, options, store) {
   const { key, keyId, streamId, policyResolver, authorizeRecovery, warnPending, maxEvents, maxBytes,
     maxAttempts, leaseMs, maxElapsedMs, groupLimit, clock, preparer, prepareClaim, preparedContent,
     verifyDeliveredJson, signBatch, retryTime, validHead, receipt: makeReceipt } = createWorkerCore(options, failure, failures);
+  const registry = registryGuard(options);
   let streamFault = false, queueFault = false, closed = false, running = null, unknownOutcomes = 0;
   const now = options.now ? async () => new Date(clock()) : tx => tx.now();
   const invalidStream = () => failure('AUDIT_WORKER_STREAM_INVALID');
@@ -201,6 +203,8 @@ function workerForStore(engine, options, store) {
             defer(id, new Date(Math.max(+previous.next_attempt_at, +previous.lease_until)));
             continue;
           }
+          const code = registry.conflict(source);
+          if (code) return { code };
           const item = await prepareClaim(source, previous, timestamp.toISOString(), remaining);
           if (!item) break;
           if (previous && !intact(previous)) {
@@ -371,7 +375,8 @@ function workerForStore(engine, options, store) {
     // extra claims even if concurrent writers continually add stale entries.
     let slots = maxEvents, maintenance = 4;
     while (slots && result.bytes < maxBytes && !streamFault) {
-      const { items, unknown, conflicts, advanced } = await claim(maxBytes - result.bytes, slots, slots === maxEvents);
+      const { code, items, unknown, conflicts, advanced } = await claim(maxBytes - result.bytes, slots, slots === maxEvents);
+      if (code) { result.code = code; break; }
       if (unknown) { result.unknown += unknown; break; }
       if (conflicts) { queueFault = true; result.unknown += conflicts; }
       if (!items.length) {
@@ -392,6 +397,25 @@ function workerForStore(engine, options, store) {
     return deepFreeze(result);
   }
 
+  function registryPage(after, upper, size) {
+    return transaction(async tx => {
+      upper ??= (await tx.find('queue', {}, { order: ['-capture_order'], limit: 1 }))[0]?.capture_order;
+      if (upper === undefined) return { rows: [] };
+      const queue = await tx.find('queue', { capture_order: { lte: upper } },
+        { order: ['capture_order'], after: after === undefined ? undefined : [after], limit: size });
+      if (!queue.length) return { rows: [] };
+      const ids = queue.map(row => row.delivery_id);
+      const sources = indexed(await tx.find('outbox', { delivery_id: ids }, { limit: ids.length }));
+      const terminal = indexed(await tx.find('progress', {
+        delivery_id: ids, status: ['succeeded', 'quarantined']
+      }, { limit: ids.length }));
+      // Preserve the queue cursor even for an orphaned or stale terminal hint.
+      const rows = queue.map(row => terminal.has(row.delivery_id) ? row :
+        { ...sources.get(row.delivery_id), capture_order: row.capture_order });
+      return { upper, rows };
+    }, { readOnly: true });
+  }
+
   async function health() {
     let reachable = false, workerReady = false;
     try {
@@ -399,12 +423,12 @@ function workerForStore(engine, options, store) {
       if (workerReady && !closed && !streamFault && !queueFault) {
         await transaction(tx => streamHead(tx));
         await refresh();
-        return Object.freeze({ reachable, workerReady, ready: true });
+        return registry.health({ reachable, workerReady, ready: true }, registryPage);
       }
     } catch (error) {
       if (isError(error, 'AUDIT_WORKER_STREAM_INVALID')) streamFault = true;
     }
-    return Object.freeze({ reachable, workerReady, ready: false });
+    return registry.health({ reachable, workerReady, ready: false }, registryPage);
   }
 
   async function recover(id, credentials) {
@@ -416,6 +440,8 @@ function workerForStore(engine, options, store) {
       const { source, row, queued } = await single(tx, id);
       if (!source || !row || row.status !== 'quarantined' || row.lease_token || row.recoveries >= 100 ||
           source.content_hash !== row.content_hash) throw failure('AUDIT_WORKER_RECOVERY_REJECTED');
+      const code = registry.conflict(source);
+      if (code) throw failure(code);
       const instant = await now(tx);
       const content = await validate(source, row, instant);
       if (Buffer.byteLength(content) + 512 > maxBytes) throw failure('AUDIT_WORKER_CAPACITY_EXCEEDED');

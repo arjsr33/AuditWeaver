@@ -1,6 +1,19 @@
 'use strict';
 const {createAuditLogger,PostgresAuditTransport}=require('auditweaver');
 
+// Preserve the operation error even if close reports the failed append again.
+// Surface a shutdown-only failure. No raw driver error goes to the HTTP client.
+async function withAuditLogger(logger, work) {
+  let result;
+  try { result = await work(logger); }
+  catch (error) {
+    try { await logger.close(); } catch { /* preserve the original failure */ }
+    throw error;
+  }
+  await logger.close();
+  return result;
+}
+
 // The application owns the client. Only pass a trusted identity and preauthored
 // business function. Never forward a request object or database result as facts.
 async function transact({pool,denialPool,schemaName,identity,signing,work}) {
@@ -8,9 +21,9 @@ async function transact({pool,denialPool,schemaName,identity,signing,work}) {
   const log=async(client,eventType,result)=>{
     const transport=new PostgresAuditTransport({client,schemaName});
     const logger=createAuditLogger({...signing,transport});
-    try {
-      return await logger.log({tenantId,actor,correlationId,eventType,classification:'security',outcome:{result}});
-    } finally {await logger.close();}
+    return withAuditLogger(logger,writer=>writer.log({
+      tenantId,actor,correlationId,eventType,classification:'security',outcome:{result}
+    }));
   };
   const client=await pool.connect();
   let begun=false,commitSent=false,destroy=false;
@@ -58,4 +71,4 @@ function installHttpFailures(app,record) {
     respond(res,status).catch(next);
   });
 }
-module.exports={transact,installHttpFailures};
+module.exports={transact,installHttpFailures,withAuditLogger};

@@ -1,4 +1,5 @@
 'use strict';
+const { strictMode } = require('./strict-schema');
 const { mongoDeadline, deleteLimit, mongoHealth } = require('./mongo-metadata');
 const { optionsFor } = require('../options');
 
@@ -7,7 +8,8 @@ const { addStorageMetadata } = require('./metadata');
 
 class MongoDbAuditTransport {
   constructor(options = {}) {
-    const { collection, statementTimeoutMs, lockTimeoutMs } = optionsFor(options,['collection','statementTimeoutMs','lockTimeoutMs'],'MongoDB transport');
+    const { collection, statementTimeoutMs, lockTimeoutMs, strictSchema } = optionsFor(options,['collection','statementTimeoutMs','lockTimeoutMs','strictSchema'],'MongoDB transport');
+    this.strictSchema = strictMode(strictSchema);
     if (!collection || !['insertOne', 'find', 'deleteMany'].every((name) => typeof collection[name] === 'function')) {
       throw new TypeError('MongoDbAuditTransport requires a MongoDB collection');
     }
@@ -15,7 +17,7 @@ class MongoDbAuditTransport {
     this.deadline = mongoDeadline(statementTimeoutMs, lockTimeoutMs);
   }
 
-  async health() { return mongoHealth(this.collection, this.deadline); }
+  async health() { return mongoHealth(this.collection, this.deadline, this.strictSchema); }
 
   async initialize() {
     if (typeof this.collection.createIndex !== 'function') throw new TypeError('Collection must support createIndex to initialize indexes');

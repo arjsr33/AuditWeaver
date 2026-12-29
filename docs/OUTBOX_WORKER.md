@@ -1,5 +1,7 @@
 # PostgreSQL outbox delivery worker
 
+Check pending revisions with `registryCompatibility: 'strict'` or enable registry-only retention. Both pause valid configuration mismatches before leasing. See [delivery checks](DELIVERY_CHECKS.md).
+
 For MySQL, MariaDB, SQL Server and MongoDB, see the [transaction and recovery guide](TRANSACTIONAL_DATABASES.md), [SQL grants and isolation](SQL_OPERATIONS.md), [MongoDB setup](MONGODB_OPERATIONS.md) and [worker operations](PORTABLE_WORKER.md).
 
 See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md). Upgrade existing tables before starting this worker.

@@ -1,4 +1,5 @@
 'use strict';
+const { schemaStatus } = require('../transports/strict-schema');
 
 const { PostgresAuditTransport } = require('../transports/postgres');
 const { assertSafeIdentifier, guardPostgresClient } = require('../transports/shared');
@@ -51,11 +52,11 @@ function buildPostgresOutboxMigration(input) {
 
 const unavailable = Object.freeze({reachable:false,captureReady:false,workerReady:false,readReady:false,writeReady:false});
 async function checkPostgresReadiness(input) {
-  const options = optionsFor(input,[...names,'client','auditTableName','capacityLimited'],'PostgreSQL readiness');
+  const options = optionsFor(input,[...names,'client','auditTableName','capacityLimited','strictSchema'],'PostgreSQL readiness');
   const { client,auditTableName='audit_events',capacityLimited=false } = options;
   const [schemaName,outbox,progress,stream] = resolve(options);
   const queue = `${outbox}_queue`;
-  const audit = new PostgresAuditTransport({client, schemaName,tableName:auditTableName});
+  const audit = new PostgresAuditTransport({client, schemaName,tableName:auditTableName,strictSchema:options.strictSchema});
   if (typeof capacityLimited !== 'boolean') throw new TypeError('capacityLimited requires a boolean');
   try {
     // Validate unique keys by attribute and predicate, required enabled triggers,
@@ -104,12 +105,13 @@ async function checkPostgresReadiness(input) {
       ['delivery_id','transaction_id(is_primary = true)','capture_order'],grants) && triggersOk;
     const queueValid=(grants)=>valid(queue,'delivery_id capture_order',['delivery_id','capture_order'],grants);
     const captureReady=source(capacityLimited ? ['r','w','quota'] : ['r','w']) && queueValid(['w']);
-    const {readReady,writeReady}=await audit.health();
+    const {readReady,writeReady,schemaChecked,incompatibleColumns}=await audit.health();
     const workerReady=readReady && writeReady && source(['r']) && lockGuardSafe && queueValid(['r','w','d']) &&
       valid(progress,'delivery_id content_hash status attempts started_at next_attempt_at lease_token lease_until last_code prepared_json event_id event_hash stream_id sequence_number delivered_at prior_attempts recoveries last_recovery_at',['delivery_id'],['r','w','u']) &&
       valid(stream,'stream_id key_id sequence_number event_hash last_event_id',['stream_id'],['r','w','u']);
-    return Object.freeze({reachable:true,captureReady,workerReady,readReady,writeReady});
-  } catch { return unavailable; }
+    return Object.freeze({reachable:true,captureReady,workerReady,readReady,writeReady,
+      ...(options.strictSchema && {schemaChecked,incompatibleColumns})});
+  } catch { return options.strictSchema ? Object.freeze({...unavailable,...schemaStatus()}) : unavailable; }
 }
 
 async function poolReadiness(pool,options) {

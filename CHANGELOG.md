@@ -2,13 +2,17 @@
 
 See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#versions-and-upgrades). Dates are UTC.
 
-## 0.1.2 - 2026-12-27
+## 0.1.2 - 2026-12-29
 
-**Highlights.** Optional value scrubbing, supervised delivery, signed evidence access and four more transactional backends.
+**Highlights.** Optional value scrubbing, supervised delivery, signed evidence access, strict readiness, registry retention and four more transactional backends.
 
 **Upgrade.** Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly.
 
 ### Added
+
+- Offer [strict storage and registry checks](docs/DELIVERY_CHECKS.md) on five engines. Detect incompatible audit columns and pause incompatible pending events without consuming retries when enabled.
+- Add registry-only retention, field-specific fallback diagnostics, pinned pending definition lookup and opt-in occurrence-based deadlines for registered events. Keep the original definition and retain its hash when migrating.
+- Preserve the first write error in the injected-client example and document close-only failures. The logger still reports a failed stream on shutdown.
 
 - Add opt-in same-database capture, policy history, provisional signing, workers, authorized lifecycle operations and snapshot comparison for MySQL, MariaDB, SQL Server and MongoDB replica sets. Review [setup, permissions and tested boundaries](docs/TRANSACTIONAL_DATABASES.md) before installing any new objects.
 - Add opt-in PostgreSQL quota setup batching and narrow protected purge selection before fetching signed envelopes. No changes to existing DDL or grants.

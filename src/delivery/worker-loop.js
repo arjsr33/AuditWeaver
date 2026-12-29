@@ -3,6 +3,7 @@
 const timers = require('node:timers/promises');
 const { optionsFor } = require('../options');
 
+const { checkConfiguration } = require('./registry-preflight');
 const active = new WeakSet();
 
 function count(value) {
@@ -26,19 +27,23 @@ async function runAuditWorker(worker, options) {
   active.add(worker);
   try {
     if (signal?.aborted) return;
-    let ready;
-    try { ready = (await worker.health()).ready; } catch { throw new Error('Worker health check failed'); }
+    let ready, code;
+    try { ({ ready, code } = await worker.health()); } catch { throw new Error('Worker health check failed'); }
+    checkConfiguration(code);
     if (ready !== true) throw new Error('Worker is not ready');
     let idle = idleBaseMs;
     while (!signal?.aborted) {
       let batch;
       try {
-        const { succeeded, retried, quarantined, unknown } = await worker.runOnce();
+        const outcome = await worker.runOnce();
+        const { succeeded, retried, quarantined, unknown } = outcome;
+        code = outcome.code;
         batch = Object.freeze({ succeeded: count(succeeded), retried: count(retried),
           quarantined: count(quarantined), unknown: count(unknown) });
       } catch { throw new Error('Worker batch failed'); }
       try { await onBatch?.(batch); } catch { throw new Error('Worker reporting failed'); }
       if (batch.unknown) throw new Error('Unknown delivery outcome requires reconciliation');
+      checkConfiguration(code);
       if (batch.quarantined && exitOnQuarantine) throw new Error('Quarantine requires inspection');
       if (once || signal.aborted) return;
       if (batch.succeeded || batch.quarantined) { idle = idleBaseMs; continue; }

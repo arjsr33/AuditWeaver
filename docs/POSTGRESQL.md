@@ -1,5 +1,7 @@
 # PostgreSQL audit storage
 
+Check column widths with `strictSchema` and preserve the original persistence error when closing a logger. See [delivery checks](DELIVERY_CHECKS.md).
+
 See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md). Use `writeReady` for an INSERT-only writer and `readReady` for an auditor. Combined `ready` requires both.
 
 `PostgresAuditTransport` is an audit **storage destination**. It does not observe business database operations. Inject an application-owned official `pg` client or pool; no driver becomes a runtime dependency of AuditWeaver.

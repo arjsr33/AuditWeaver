@@ -1,0 +1,91 @@
+# Checking the database and queued definitions
+
+These options work on PostgreSQL, MySQL, MariaDB, SQL Server and transactional MongoDB. Existing callers keep their current defaults, schema, grants, response fields and signed history. Upgrade every worker before producers emit a new definition. Keep consumers on the same registry revisions and tenant mode.
+
+## Check the storage shape
+
+Supply `strictSchema: true` to the direct transport constructor and to the engine's `check*Readiness` helper. Call them as the actual role. Neither operation writes a probe row.
+
+```js
+const writer = new PostgresAuditTransport({ client, schemaName, strictSchema: true })
+const storage = await writer.health()
+if (!storage.writeReady) throw new Error('Audit writer is unavailable')
+const roles = await checkPostgresReadiness({ client: workerClient, schemaName, strictSchema: true })
+if (!roles.workerReady) throw new Error('Check delivery grants and schema')
+```
+
+Inspect `schemaChecked`, `incompatibleColumns` and the direct transport's `missingColumns` where available. An empty list with `schemaChecked: false` means the schema could not be confirmed. A narrowed `event_type` such as VARCHAR(2) fails the check. A compatible wider column is accepted. Read and write flags still require their own grants and identity indexes. The combined helper also gates delivery on audit storage. Capture readiness depends on the source and queue. Check the worker instance separately for its signing key, stream, policy and registry.
+
+SQL compares the standard signed-event columns with the engine DDL, including width, type, timestamp precision, nullability and generated columns. MySQL and MariaDB require utf8mb4 for string columns. SQL Server reports Unicode column lengths in bytes. This check cannot prove that arbitrary constraints, additional required columns, row policies, collations or triggers accept a specific write. It does not validate the types of every auxiliary table.
+
+On MongoDB allow collection metadata inspection (`listCollections`) in addition to index inspection (`listIndexes`). A standard collection without an enforcing validator passes the shape check. A simple object `$jsonSchema` can constrain field types and maximum lengths. Unsupported enforcing validators and unavailable metadata fail closed. Existing documents are not scanned. Where a writer cannot inspect metadata, use a separate deployment check and keep its privileges narrow.
+
+## Avoid quarantining valid work during deployment
+
+```js
+const worker = createPostgresOutboxWorker({
+  ...connectionAndSigning, eventRegistry,
+  retentionDays: 365, retentionPolicyVersion: 'r1',
+  registryCompatibility: 'strict', registryScanLimit: 20000
+})
+try {
+  const state = await worker.health()
+  if (!state.ready) throw new Error(state.code ?? 'Audit worker unavailable')
+  const batch = await worker.runOnce()
+  if (batch.unknown) throw new Error('Reconcile delivery before retry')
+  if (batch.code) throw new Error(batch.code)
+  if (batch.quarantined) throw new Error('Inspect quarantine')
+} finally {
+  await worker.close()
+}
+```
+
+Use the matching worker factory on each engine. In strict mode `workerReady` describes the database prerequisites. Gate startup on **ready**. Health also returns `registryChecked` (rows examined), `registryReady`, `registryStatus` and an optional `code`.
+
+| Status | Operator action |
+| --- | --- |
+| compatible | Continue. The observed queue passed configuration checks. |
+| incompatible | For `AUDIT_WORKER_REGISTRY_MISMATCH`, load historical definitions with the exact name, revision, hash and tenant mode, or restore fallback settings for older formats. For `AUDIT_WORKER_POLICY_NOT_READY`, supply the required policy resolver. |
+| incomplete | `AUDIT_WORKER_REGISTRY_INCOMPLETE` means more work remains than the scan limit. Increase the reviewed limit or drain with compatible workers, then recheck. |
+| unchecked | Check storage, stream, policy readiness and connectivity. Treat this as unavailable. |
+
+The scan uses the active queue, including delayed and leased work, in pages of 128 with one lookahead. It stops at a high-water mark, the first conflict or the configured bound (default 10,000, range 1–1,000,000). Use it at startup and on registry changes. Cost increases with backlog. Concurrent commits and completed work can change the result. A scan cannot prove source integrity, queue completeness or policy history availability.
+
+Each locked claim independently checks configuration. A conflicting group stays pending without a new attempt, lease or quarantine. A direct `runOnce()` checks the claims it reaches and can finish earlier groups. Inspect its counts and receipts even when a code is present. The supervisor `runAuditWorker` checks readiness at startup and stops on a configuration code. Correct the configuration and restart. Malformed sources still go through ordinary validation. Already quarantined work still requires authorized inspection and recovery. Omitting strict mode retains the existing handling of unresolvable source definitions, including possible quarantine.
+
+## Choose retention and resolve pending resource types
+
+For mixed or legacy queues, keep both fallback options. The worker reports a missing `retentionDays` or `retentionPolicyVersion` by name. If every producer uses registered v3 events, supply `eventRegistry` and `retentionMode: 'registry-only'`, **omit** both fallback options and optionally set `registryScanLimit`. This automatically enables strict checking. v1 and v2 events pause this mode. Check pending, delayed and quarantined work before switching.
+
+After access control and tenant checks, project only the selector from a stored v3 intent. Use the helper before signing to decide how to display a pending resource.
+
+```js
+const { eventType, definitionVersion, definitionHash } = storedIntent
+const summary = resolveOutboxEventDefinition(eventRegistry, {
+  eventType, definitionVersion, definitionHash
+})
+const type = summary.resourceType
+```
+
+The frozen result contains `eventType`, `version`, `hash`, `action`, `kind`, `classification`, `severity` and declared resource and subject types. Missing, extra or mismatched selector fields throw. This helper does no I/O, authorizes no reads and cannot authenticate a source row. Keep raw identifiers and intent data out of diagnostics.
+
+The default retention basis is the first preparation time for delivery or signing time for a provisional batch. Approve a **new** definition revision to use event time, for example `retention: { months: 1, policyVersion: 'r2', startsAt: 'occurredAt' }`. An explicit `'createdAt'` also changes the definition hash. Leave the field absent on existing revisions. Supply a trusted occurrence timestamp, with application clock and skew checks. Future times extend the deadline. Calendar months clamp to the last valid UTC day. A delayed event may already be expired when signed. It is still delivered, with its real creation time and signed deadline. Retries reuse preparation. No new deletion runs automatically. Continue to honor holds and use [authorized lifecycle operations](LIFECYCLE.md).
+
+## Preserve the first failure during shutdown
+
+An append rejection stops the logger. `close()` waits for pending writes and can reject again with the persistence error in `error.cause`. An unconditional throwing `finally` can hide the original error. The [injected-client example](../examples/express-injected.cjs) uses this pattern on all logger operations.
+
+```js
+async function withAuditLogger(logger, work) {
+  let result
+  try { result = await work(logger) }
+  catch (error) {
+    try { await logger.close() } catch { /* primary error takes precedence */ }
+    throw error
+  }
+  await logger.close()
+  return result
+}
+```
+
+A close-only failure propagates. For internal classification inspect an allowlisted `error.code` or `error.cause?.code` such as PostgreSQL SQLSTATE `22001`. Never export the raw error, SQL, arguments or connection details. Close before committing a caller-owned transaction. After an ambiguous write reconcile persistent evidence before retrying.

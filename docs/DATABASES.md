@@ -1,5 +1,7 @@
 # Database adapters
 
+Review optional `strictSchema` metadata and permission requirements for each engine. See [delivery checks](DELIVERY_CHECKS.md).
+
 For MySQL, MariaDB, SQL Server and MongoDB, see the [transaction and recovery guide](TRANSACTIONAL_DATABASES.md), [SQL grants and isolation](SQL_OPERATIONS.md), [MongoDB setup](MONGODB_OPERATIONS.md) and [worker operations](PORTABLE_WORKER.md).
 
 For installation commands, database connection modules and an end-to-end health/write/read check, use the [database setup recipes](DATABASE_SETUP.md).

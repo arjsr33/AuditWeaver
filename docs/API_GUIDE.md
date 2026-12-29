@@ -6,6 +6,8 @@ See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 u
 
 | API | Contract |
 | --- | --- |
+| [`resolveOutboxEventDefinition(registry, selector)`](DELIVERY_CHECKS.md) | Resolve frozen display metadata from an exact type, version and hash |
+| [Strict readiness and retention options](DELIVERY_CHECKS.md) | Check storage shape and queued definitions, select the retention basis and handle shutdown failures |
 | `createOutboxEventRegistry`, `prepareOutboxIntent` | Freeze approved revisions and validate selectors |
 | `transactionAfter`, `reconcileAfter`, `captureInTransaction` | Methods of both outbox factories for deferred and externally owned work |
 | `createPostgresTransactionSigner` | Provisional signed batches on a dedicated transaction client |
@@ -81,7 +83,11 @@ try {
   assert.equal(event.metadata.reasonCode, 'scheduled');
   assert.equal(event.metadata.draftNote, undefined);
   console.log(event.policyDecision.policy.contentHash);
-} finally { await logger.close(); }
+} catch (error) {
+  try { await logger.close(); } catch { /* retain the original error */ }
+  throw error;
+}
+await logger.close();
 ```
 
 A registry records which rule/version was evaluated. A string such as `compliance.policyVersion` on an event is descriptive metadata. To preserve activation history across restarts, use the PostgreSQL policy history store. For the PostgreSQL outbox, select the policy-bound capture wrapper to evaluate a pinned revision **before** the intent is stored. Handle `AUDIT_POLICY_SUPPRESSED` as an explicit exclusion decision. Keep its rule IDs and reasons separate from the discarded data. [Rule matching, obligations and exclusion receipts](POLICY.md) · [Policy-bound durable capture](OUTBOX_POLICY.md)

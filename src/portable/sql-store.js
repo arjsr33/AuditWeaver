@@ -122,9 +122,9 @@ function createSqlStore(engine,options) {
     }
   }
 
-  async function check() {
+  async function check(strictSchema=false) {
     try {
-      const inspect=execute=>readiness(async(text,args)=>(await execute(text,args)).rows,setup,defs);
+      const inspect=execute=>readiness(async(text,args)=>(await execute(text,args)).rows,setup,defs,strictSchema);
       if(ms)return await withPoolGuard(pool,()=>inspect(mssqlExecute(pool,sql,defaults)));
       return await mysqlCheckout(pool,maria,defaults,raw=>inspect(mysqlExecute(raw)));
     } catch {

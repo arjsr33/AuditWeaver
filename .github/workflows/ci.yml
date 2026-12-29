@@ -60,6 +60,9 @@ jobs:
         run: |
           test -f test/integration/portable-restore.test.js
           test -f test/integration/portable-delivery.test.js
+          test -f test/integration/strict-schema.test.js
+          test -f test/integration/registry-preflight.test.js
+          test -f test/integration/event-retention.test.js
           fixtures=()
           for file in test/integration/*.test.js; do
             if [[ "$file" != "test/integration/permissions.test.js" ]]; then
@@ -104,6 +107,7 @@ jobs:
         run: |
           node scripts/benchmark-capacity.js
           node scripts/benchmark-contention.js --batch-admission
+          AUDIT_DISPOSABLE=YES node scripts/benchmark-registry.js
         env:
           AUDIT_INTEGRATION: '1'
       - name: Measure retained capacity, delivery and verification on four transactional engines

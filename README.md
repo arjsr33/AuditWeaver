@@ -32,7 +32,7 @@ For same-database capture, review the [tested recovery paths](docs/TRANSACTIONAL
 
 | npm version | Notes dated (UTC) | What changed | Upgrade guidance |
 | --- | --- | --- | --- |
-| [0.1.2](https://www.npmjs.com/package/auditweaver/v/0.1.2) | 2026-12-27 | Optional value scrubbing, supervised delivery, signed evidence access and four more transactional backends. | Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly. |
+| [0.1.2](https://www.npmjs.com/package/auditweaver/v/0.1.2) | 2026-12-29 | Optional value scrubbing, supervised delivery, signed evidence access, strict readiness, registry retention and four more transactional backends. | Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly. |
 | [0.1.1](https://www.npmjs.com/package/auditweaver/v/0.1.1) | 2026-12-26 | Pseudonym lookup, offline PostgreSQL migration commands and automated release checks. | No schema, grant or key changes from 0.1.0. Keep existing worker settings and historical keys. |
 | [0.1.0](https://www.npmjs.com/package/auditweaver/v/0.1.0) | 2026-12-26 | Registered events, role-aware readiness, worker recovery and stricter validation. | Review the steps below before moving from 0.0.x. |
 | [0.0.3](https://www.npmjs.com/package/auditweaver/v/0.0.3) | 2026-12-21 | Development dependency updates. | Same runtime API as 0.0.2. |
@@ -51,6 +51,8 @@ The registry also lists `0.0.0-stage`, a temporary staging version from the firs
 Within `0.1.x`, updates preserve supported behavior. A breaking change before 1.0 requires a new minor line and migration notes. [Versioning and compatibility](docs/VERSIONING.md) explains version ranges, deprecations and the policy from 1.0 onward.
 
 ### Upgrading within 0.1.x
+
+For 0.1.2, review [storage and registry preflight, retention and error handling](docs/DELIVERY_CHECKS.md). Enable `strictSchema` on transports and readiness checks. Use `registryCompatibility: 'strict'` on mixed queues or `retentionMode: 'registry-only'` on registered-only queues. Roll out compatible workers before new definitions.
 
 Existing 0.1.x installations keep their database schemas, roles, keys and configuration. [Compute an actor or subject lookup](docs/API_GUIDE.md#look-up-a-pseudonym) using the original privacy settings. The [migration preview commands](docs/CLI_AND_EXPORT.md#preview-postgresql-migrations) are for older v1 schemas only.
 

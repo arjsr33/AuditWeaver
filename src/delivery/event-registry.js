@@ -3,7 +3,7 @@
 const { createHash } = require('node:crypto');
 const { deepFreeze, snapshotJson } = require('../validation');
 const { canonicalStringify } = require('../integrity');
-const { COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES } = require('../compliance');
+const { COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES, resolveRetention } = require('../compliance');
 const { dateValue } = require('../transports/shared');
 const { optionsFor } = require('../options');
 
@@ -50,9 +50,10 @@ function createOutboxEventRegistry(input, options = {}) {
     if (d.classification === 'consent') requireFact(d.subjectType && ['given','withdrawn'].includes(d.consent),'consent');
     else requireFact(!Object.hasOwn(d,'consent'),'consent classification');
     if (d.classification === 'consumer_request') requireFact(d.subjectType,'consumer subject');
-    const retention = optionsFor(d.retention, ['days','months','policyVersion'], 'Event retention');
+    const retention = optionsFor(d.retention, ['days','months','policyVersion','startsAt'], 'Event retention');
     const unit=Object.hasOwn(retention,'months') ? 'months' : 'days';
-    requireFact(Object.keys(retention).length===2 && Number.isSafeInteger(retention[unit]) && retention[unit] >= 1 &&
+    if (Object.hasOwn(retention,'startsAt')) requireFact(['createdAt','occurredAt'].includes(retention.startsAt),'retention.startsAt');
+    requireFact(Object.hasOwn(retention,'days') !== Object.hasOwn(retention,'months') && Number.isSafeInteger(retention[unit]) && retention[unit] >= 1 &&
       retention[unit] <= (unit==='months' ? 1200 : 36500) && code(retention.policyVersion), 'retention');
     const key = d.eventType + ':' + d.version;
     requireFact(!definitions.has(key), 'duplicate definition');
@@ -75,6 +76,21 @@ function definitionFor(registry, input) {
   return def;
 }
 
+// The caller supplies a stored selector. Never return the registry's internal
+// entry, the source envelope, or a best-effort match from a newer revision.
+function resolveOutboxEventDefinition(registry, selector) {
+  assertRegistry(registry);
+  const input = optionsFor(selector, ['eventType','definitionVersion','definitionHash'], 'Outbox definition selector');
+  requireFact(typeof input.definitionHash === 'string' && /^[a-f0-9]{64}$/u.test(input.definitionHash), 'definitionHash');
+  const d = definitionFor(registry, input);
+  return Object.freeze({
+    eventType: d.eventType, version: d.version, hash: d.hash, action: d.action, kind: d.kind,
+    classification: d.classification, severity: d.severity,
+    ...(d.resourceType ? { resourceType: d.resourceType } : {}),
+    ...(d.subjectType ? { subjectType: d.subjectType } : {})
+  });
+}
+
 function timestamp(value) {
   requireFact(typeof value === 'string','consumer timestamp');
   return dateValue(value).toISOString();
@@ -87,6 +103,11 @@ function registeredFields(input, registry, uuid) {
   const allowMissingResource = def.resourceOptionalOnFailure === true && input.result !== 'success';
   requireFact(def.resourceType ? (hasResource || allowMissingResource) : !hasResource, 'resource reference');
   requireFact(Boolean(def.subjectType) === Object.hasOwn(input,'subjectId'), 'subject reference');
+  if (def.retention.startsAt === 'occurredAt') {
+    // Fail before the business callback for a date outside the envelope range.
+    const { retainUntil } = occurrenceRetention(def, input.occurredAt);
+    requireFact(dateValue(retainUntil).getUTCFullYear() <= 9999, 'retention end');
+  }
   const fields = { eventType: def.eventType, definitionVersion: def.version };
   for (const name of ['subjectId','requestId']) if (Object.hasOwn(input,name)) fields[name] = uuid(input[name]);
   if (Object.hasOwn(input,'reasonCode')) {
@@ -111,6 +132,17 @@ function registeredFields(input, registry, uuid) {
   return fields;
 }
 
+function definitionRetention(d) {
+  return { duration: d.retention.months ? {months:d.retention.months} : {days:d.retention.days},
+    policyVersion:d.retention.policyVersion,
+    note: d.retention.startsAt === 'occurredAt' ? 'Application-defined transactional retention from occurredAt.' :
+      'Application-defined transactional retention.' };
+}
+
+function occurrenceRetention(d, occurredAt) {
+  return resolveRetention({ classification:d.classification, now:dateValue(occurredAt), retention:definitionRetention(d) });
+}
+
 // Exactly the same logical facts are used on both sides of policy admission.
 function eventFacts(actor, intent, registry) {
   const d = intent.eventType ? definitionFor(registry,intent) : null;
@@ -123,9 +155,8 @@ function eventFacts(actor, intent, registry) {
       subject: intent.subjectId ? { type: d.subjectType, id: intent.subjectId } : null,
       request: intent.requestId ? { requestId: intent.requestId } : {},
       consumerRequest: intent.consumerRequest ?? null,
-      retention: { duration: d.retention.months ? {months:d.retention.months} : {days:d.retention.days}, policyVersion:d.retention.policyVersion,
-        note:'Application-defined transactional retention.' } } : {})
+      retention: definitionRetention(d) } : {})
   };
 }
 
-module.exports = { createOutboxEventRegistry, assertRegistry, selectors, definitionFor, registeredFields, eventFacts, kinds, results };
+module.exports = { code, occurrenceRetention, resolveOutboxEventDefinition, createOutboxEventRegistry, assertRegistry, selectors, definitionFor, registeredFields, eventFacts, kinds, results };

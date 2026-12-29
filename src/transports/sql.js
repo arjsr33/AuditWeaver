@@ -1,4 +1,5 @@
 'use strict';
+const { strictMode } = require('./strict-schema');
 const { optionsFor } = require('../options');
 
 const { FILTER_FIELDS, assertSafeIdentifier, dateValue, validateFilters, eventColumns, sqlDate, readEnvelope } = require('./shared');
@@ -13,7 +14,8 @@ const widths = {event_id:255,stream_id:100,event_type:200,classification:50,serv
 
 class MySqlAuditTransport {
   constructor(options = {}) {
-    const config = optionsFor(options,['execute','tableName','pool','schemaName','databaseName','statementTimeoutMs','lockTimeoutMs'],'MySQL transport');
+    const config = optionsFor(options,['execute','tableName','pool','schemaName','databaseName','statementTimeoutMs','lockTimeoutMs','strictSchema'],'MySQL transport');
+    this.strictSchema = strictMode(config.strictSchema);
     const {execute,pool,tableName='audit_events'} = config;
     if ((execute === undefined) === (pool === undefined) || (pool !== undefined && typeof pool?.getConnection !== 'function') ||
       (execute !== undefined && typeof execute !== 'function')) throw new TypeError('Supply execute(sql, params) or a connection pool');
@@ -33,7 +35,7 @@ class MySqlAuditTransport {
   }
 
   async health() {
-    return auditHealth((sql,params)=>this._execute(sql,params),false,this.schemaName,this.tableName,COLUMNS);
+    return auditHealth((sql,params)=>this._execute(sql,params),false,this.schemaName,this.tableName,COLUMNS,this.strictSchema);
   }
 
   async append(event) {
@@ -78,8 +80,9 @@ class MariaDbAuditTransport extends MySqlAuditTransport {}
 
 class MsSqlAuditTransport {
   constructor(options = {}) {
-    const config = optionsFor(options,['pool','sql','tableName','schemaName','statementTimeoutMs','lockTimeoutMs'],'MSSQL transport');
+    const config = optionsFor(options,['pool','sql','tableName','schemaName','statementTimeoutMs','lockTimeoutMs','strictSchema'],'MSSQL transport');
     const {pool, sql, tableName='audit_events',schemaName='dbo'} = config;
+    this.strictSchema = strictMode(config.strictSchema);
     this.limits = timeouts(config);
     if (!pool || typeof pool.request !== 'function') throw new TypeError('MsSqlAuditTransport requires an open node-mssql pool');
     if (!sql || typeof sql.NVarChar !== 'function' || typeof sql.DateTime2 !== 'function' || !sql.BigInt || !sql.Int || !sql.Bit) {
@@ -102,7 +105,7 @@ class MsSqlAuditTransport {
     return auditHealth(async (statement, args)=>{
       const request = this._request(args.map(value=>({value,type:this.sql.NVarChar(255)})));
       return (await request.query(statement)).recordset;
-    },true,this.schemaName,this.tableName,COLUMNS);
+    },true,this.schemaName,this.tableName,COLUMNS,this.strictSchema);
   }
 
   async append(event) {

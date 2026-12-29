@@ -1,8 +1,9 @@
 'use strict';
 
+const { schemaStatus, compatible, sqlSchema } = require('../transports/strict-schema');
 const { qualify } = require('./sql-driver');
 
-function facts(rows, indexes, required, primary, pairs = []) {
+function facts(rows, indexes, required, primary, pairs = [], strictEngine) {
   const fields = new Map(rows.map(r=>[r.colname, r]));
   const missingColumns = Object.freeze(required.filter(k=>!fields.has(k)));
   const keys = new Map();
@@ -17,17 +18,22 @@ function facts(rows, indexes, required, primary, pairs = []) {
   const updatable = rows.length > 0 && rows.every(r=>Number(r.can_update)===1);
   const transactional = rows.length > 0 && rows.every(r=>Number(r.txn)===1);
   const tablePresent = rows.length > 0;
-  const structural = tablePresent && identityKeys && !missingColumns.length;
+  const status = strictEngine ? sqlSchema(rows, strictEngine) : undefined;
+  const structural = tablePresent && identityKeys && !missingColumns.length && compatible(status);
   const schemaReadable = readable && !missingColumns.length;
   const ready = structural && readable;
   return {ready,schemaReadable,identityKeys,readable,writable,updatable,transactional,tablePresent,
-    missingColumns,reachable:true,readReady:ready,writeReady:structural && writable};
+    missingColumns,...status,reachable:true,readReady:ready,writeReady:structural && writable};
 }
 
-async function sqlMetadata(query, ms, schema, table, required, primary, pairs) {
+async function sqlMetadata(query, ms, schema, table, required, primary, pairs, strictSchema=false) {
+  const strictEngine = strictSchema && (ms ? 'mssql' : 'mysql');
   if (ms) {
     const name = qualify(table,schema,true);
     const rows = await query("SELECT c.name AS colname, " +
+      (strictSchema ? "TYPE_NAME(c.system_type_id) AS data_kind,c.is_nullable AS is_nullable_flag," +
+        "c.max_length AS char_capacity,c.scale AS date_scale," +
+        "CASE WHEN c.is_computed=1 OR c.is_identity=1 OR c.generated_always_type<>0 THEN 1 ELSE 0 END AS is_generated_flag," : "") +
       "HAS_PERMS_BY_NAME(@p0,'OBJECT','SELECT',c.name,'COLUMN') AS can_read," +
       "HAS_PERMS_BY_NAME(@p0,'OBJECT','INSERT') AS can_write," +
       "HAS_PERMS_BY_NAME(@p0,'OBJECT','UPDATE',c.name,'COLUMN') AS can_update,1 AS txn " +
@@ -37,35 +43,39 @@ async function sqlMetadata(query, ms, schema, table, required, primary, pairs) {
       "JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id " +
       "WHERE i.object_id=OBJECT_ID(@p0,'U') AND i.is_unique=1 AND i.is_disabled=0 AND i.is_hypothetical=0 " +
       "AND i.has_filter=0 AND k.key_ordinal>0 ORDER BY i.name,k.key_ordinal",[name]);
-    return facts(rows,indexes,required,primary,pairs);
+    return facts(rows,indexes,required,primary,pairs,strictEngine);
   }
   const args = [schema ?? null,table];
-  const rows = await query("SELECT c.COLUMN_NAME AS colname,FIND_IN_SET('select',LOWER(c.PRIVILEGES))>0 AS can_read," +
+  const rows = await query("SELECT c.COLUMN_NAME AS colname," +
+    (strictSchema ? "c.DATA_TYPE AS data_kind,c.IS_NULLABLE='YES' AS is_nullable_flag," +
+      "c.CHARACTER_MAXIMUM_LENGTH AS char_capacity,c.DATETIME_PRECISION AS date_scale," +
+      "COALESCE(c.GENERATION_EXPRESSION,'')<>'' AS is_generated_flag,c.CHARACTER_SET_NAME AS char_set," : "") +
+    "FIND_IN_SET('select',LOWER(c.PRIVILEGES))>0 AS can_read," +
     "FIND_IN_SET('insert',LOWER(c.PRIVILEGES))>0 AS can_write,FIND_IN_SET('update',LOWER(c.PRIVILEGES))>0 AS can_update," +
     "t.ENGINE='InnoDB' AS txn FROM information_schema.COLUMNS c JOIN information_schema.TABLES t " +
     "ON t.TABLE_SCHEMA=c.TABLE_SCHEMA AND t.TABLE_NAME=c.TABLE_NAME WHERE c.TABLE_SCHEMA=COALESCE(?,DATABASE()) AND c.TABLE_NAME=?",args);
   const indexes = await query('SELECT INDEX_NAME AS name,COLUMN_NAME AS colname,NON_UNIQUE AS nonunique,SUB_PART AS prefix_length ' +
     'FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=COALESCE(?,DATABASE()) AND TABLE_NAME=? ORDER BY INDEX_NAME,SEQ_IN_INDEX',args);
-  return facts(rows,indexes,required,primary,pairs);
+  return facts(rows,indexes,required,primary,pairs,strictEngine);
 }
 
-async function auditHealth(query, ms, schema, table, required) {
+async function auditHealth(query, ms, schema, table, required, strictSchema=false) {
   try {
-    const info = await sqlMetadata(query,ms,schema,table,required,'event_id',['stream_id,sequence_number']);
+    const info = await sqlMetadata(query,ms,schema,table,required,'event_id',['stream_id,sequence_number'],strictSchema);
     // Keep the historic SELECT probe for service accounts and inherited roles.
     if (info.tablePresent && !info.missingColumns.length && info.readable) {
       await query('SELECT '+required.join(', ')+' FROM '+qualify(table,schema,ms)+' WHERE 1=0',[]);
     }
     return Object.freeze(info);
   } catch {
-    return Object.freeze({...facts([],[],required,'event_id'),reachable:false});
+    return Object.freeze({...facts([],[],required,'event_id'),reachable:false,...(strictSchema && schemaStatus())});
   }
 }
 
 const {derived,lockName}=require('./sql-schema');
-async function readiness(query,{ms,maria,schema},defs) {
+async function readiness(query,{ms,maria,schema},defs,strictSchema=false) {
   const result={reachable:true,readReady:false,writeReady:false,captureReady:false,workerReady:false};
-  const inspect=(k,pairs=[])=>sqlMetadata(query,ms,schema,defs[k].name,Object.keys(defs[k].columns),defs[k].key,pairs);
+  const inspect=(k,pairs=[])=>sqlMetadata(query,ms,schema,defs[k].name,Object.keys(defs[k].columns),defs[k].key,pairs,strictSchema && k==='audit');
   async function mutex(name) {
     if(ms)return true;
     const table=lockName(defs,name);
@@ -81,6 +91,7 @@ async function readiness(query,{ms,maria,schema},defs) {
     return plan.length>0;
   }
   const direct=await inspect('audit',['stream_id,sequence_number']);
+  if(strictSchema)Object.assign(result,schemaStatus(direct.schemaChecked,direct.incompatibleColumns));
   result.readReady=direct.readReady;
   result.writeReady=direct.writeReady;
   let lockingReads=!ms;

@@ -1,4 +1,5 @@
 'use strict';
+const { schemaStatus, compatible, mongoSchema } = require('./strict-schema');
 
 const { optionsFor } = require('../options');
 
@@ -48,7 +49,7 @@ async function mongoGrants(db, deadline) {
   });
 }
 
-async function mongoHealth(collection, deadline) {
+async function mongoHealth(collection, deadline, strictSchema = false) {
   const health = { reachable:false, schemaReadable:false, ready:false, tablePresent:false,
     identityKeys:false, missingColumns:Object.freeze([]), readable:false, writable:false,
     readReady:false, writeReady:false };
@@ -72,6 +73,16 @@ async function mongoHealth(collection, deadline) {
     health.readReady = structural && health.readable;
     health.writeReady = structural && health.writable;
   } catch { /* Missing privilege metadata must never yield a positive capability. */ }
+  if (strictSchema) {
+    let status = schemaStatus();
+    try {
+      const [info] = await collection.db.listCollections({ name: collection.collectionName },
+        { ...deadline, nameOnly: false }).toArray();
+      if (info?.type === 'collection') status = mongoSchema(info.options);
+    } catch { /* Missing listCollections cannot establish the validator contract. */ }
+    if (!compatible(status)) health.ready = health.readReady = health.writeReady = false;
+    Object.assign(health, status);
+  }
   return Object.freeze(health);
 }
 

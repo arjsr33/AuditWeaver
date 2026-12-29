@@ -209,8 +209,8 @@ function createMongoStore(engine, options) {
     }
   }
 
-  async function readiness() {
-    const audit=await mongoHealth(collection('audit'),limit);
+  async function readiness(strictSchema=false) {
+    const audit=await mongoHealth(collection('audit'),limit,strictSchema);
     const result={...audit,captureReady:false,workerReady:false};
     try {
       await hello();

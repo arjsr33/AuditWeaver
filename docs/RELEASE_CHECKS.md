@@ -4,6 +4,8 @@ Use this checklist for **every release**, including documentation and maintenanc
 
 ## Prepare the release commit
 
+- [ ] Verify [storage shape, registry and retention behavior](DELIVERY_CHECKS.md) on all five engines. Confirm default health shapes and historical definition hashes, check both logger failure paths, and exercise the bounded scan on a disposable backlog before approving a release.
+
 - [ ] Confirm the target and upgrade path against [versioning](VERSIONING.md). Review public exports, declarations, defaults, grants, schema and historical evidence. Record any breaking changes and rollback limits. Check package owners, repository, license, private reporting channel and trusted publisher settings.
 - [ ] Update the package and lockfile together. In [CHANGELOG.md](../CHANGELOG.md) add a top release heading `## X.Y.Z - YYYY-MM-DD` with the intended UTC release date. Include single-line `**Highlights.**` and `**Upgrade.**` paragraphs, followed by detailed changes. Preserve historical entries.
 - [ ] Run `npm run docs:sync` from the source checkout. Review its diff. It updates the README row, exact install examples and doctor version. Update affected API, CLI, integration, configuration, security and migration instructions manually. Check the published examples against the actual supported behavior. Confirm the date before tagging.

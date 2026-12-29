@@ -39,7 +39,7 @@ try {
     import { createRequire } from 'node:module';
     import * as esm from 'auditweaver';
     const cjs = createRequire(import.meta.url)('auditweaver');
-    for (const name of ['runAuditWorker','summarizeQuarantine','computeAuditPseudonym','createPostgresOutbox','createPostgresOutboxWorker','createPostgresLifecycle','createPostgresPolicyHistory',
+    for (const name of ['resolveOutboxEventDefinition','runAuditWorker','summarizeQuarantine','computeAuditPseudonym','createPostgresOutbox','createPostgresOutboxWorker','createPostgresLifecycle','createPostgresPolicyHistory',
       'registerFastifyAudit','createNestAuditInterceptor','createPrismaAuditExtension','observeMongoCollection','prepareSelectedChanges','projectAuditError','createCoverageRegistry']) assert.equal(typeof cjs[name],'function');
     for (const engine of ['MySql','MariaDb','MsSql','MongoDb']) {
       for (const suffix of ['Outbox','PolicyHistory','TransactionSigner','OutboxWorker','Lifecycle']) {

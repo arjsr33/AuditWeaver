@@ -1,5 +1,7 @@
 # PostgreSQL lifecycle maintenance primitive
 
+A registered event can use occurrence-based expiry and arrive past its signed deadline. Keep holds and explicit deletion authorization in force. See [delivery checks](DELIVERY_CHECKS.md).
+
 For MySQL, MariaDB, SQL Server and MongoDB, see the [transaction and recovery guide](TRANSACTIONAL_DATABASES.md), [SQL grants and isolation](SQL_OPERATIONS.md), [MongoDB setup](MONGODB_OPERATIONS.md) and [worker operations](PORTABLE_WORKER.md).
 
 See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md). Use `protectOutbox: {}` to exclude retained delivery identities and active worker heads from managed purge, `compactOutbox(...)` to retire delivered outbox/progress rows past their replay window, and `singleTenant: true` for single-tenant deployments without `tenant_id`.

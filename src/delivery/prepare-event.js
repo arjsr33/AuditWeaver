@@ -1,6 +1,6 @@
 'use strict';
 const { createAuditLogger } = require('../logger');
-const { eventFacts, definitionFor } = require('./event-registry');
+const { eventFacts, definitionFor, occurrenceRetention } = require('./event-registry');
 
 // Reusable private normalization pass, with no external sink. Serializes access
 // to the internal clock closure so concurrent reconcile/runOnce calls never race.
@@ -27,6 +27,9 @@ function createEventPreparer({key,keyId,serviceName,environment,eventRegistry,
       delete unsigned.integrity;
       if (envelope.version === 3) {
         const d = definitionFor(eventRegistry,envelope);
+        // Keep createdAt at first preparation. The deadline may already be in
+        // the past. Sign it exactly, without dropping or purging the evidence.
+        if (d.retention.startsAt === 'occurredAt') unsigned.retention = occurrenceRetention(d,envelope.occurredAt);
         unsigned.eventDefinition = { version:d.version, hash:d.hash, ...(d.consent ? { consent:d.consent } : {}) };
       }
       return unsigned;

@@ -9,6 +9,7 @@ const { bindRows } = require('../transports/postgres-values');
 const { appendPostgresEvents } = require('../transports/postgres');
 const { optionsFor } = require('../options');
 
+const { registryGuard } = require('./registry-preflight');
 const failures = new WeakSet();
 
 function failure(code, status = 'failed') {
@@ -31,6 +32,7 @@ function createPostgresOutboxWorker(input = {}) {
   const { key, keyId, streamId, policyResolver, authorizeRecovery, warnPending, maxEvents, maxBytes,
     maxAttempts, leaseMs, maxElapsedMs, groupLimit, clock, preparer, prepareClaim, preparedContent, receipt,
     verifyDeliveredJson, signBatch, retryTime, validHead } = createWorkerCore(options, failure, failures);
+  const registry = registryGuard(options);
   const timeoutExpressions = [];
   const timeoutValues = [];
   for (const [setting, value] of [['statement_timeout', statementTimeoutMs], ['lock_timeout', lockTimeoutMs]]) {
@@ -131,6 +133,8 @@ function createPostgresOutboxWorker(input = {}) {
               return { unavailable: true };
             }
           }
+          const code = registry.conflict(source);
+          if (code) return { code };
           const item = await prepareClaim(source, existing, timestamp, remainingBytes);
           if (!item) break;
           const { record, ...claim } = item;
@@ -404,9 +408,10 @@ function createPostgresOutboxWorker(input = {}) {
     let slots = maxEvents;
     let checkStream = true;
     while (slots > 0 && result.bytes < maxBytes) {
-      const { items, unavailable, unknown, streamFault: faulted } = await claim(maxBytes - result.bytes, slots, checkStream);
+      const { code, items, unavailable, unknown, streamFault: faulted } = await claim(maxBytes - result.bytes, slots, checkStream);
       checkStream = false;
       if (faulted) { result.unknown++; break; }
+      if (code) { result.code = code; break; }
       if (unknown) { result.unknown += unknown; break; }
       if (unavailable) { slots--; continue; }
       if (!items.length) break;
@@ -429,6 +434,21 @@ function createPostgresOutboxWorker(input = {}) {
   }
 
   let unknownOutcomes=0, previousPending=null;
+  function registryPage(after, upper, size) {
+    return transaction(async client => {
+      upper ??= (await client.query(`SELECT max(capture_order) AS last FROM ${outboxQueue}`)).rows[0].last;
+      if (upper === null) return { rows: [] };
+      const { rows } = await client.query(`SELECT q.capture_order, o.delivery_id, o.transaction_id, o.is_primary,
+        o.content_hash, LEFT(o.intent_json, 4097) AS intent_json FROM ${outboxQueue} q
+        JOIN ${outbox} o ON o.delivery_id = q.delivery_id
+        LEFT JOIN ${progress} p ON p.delivery_id = q.delivery_id
+        WHERE q.capture_order <= $1 AND ($2::bigint IS NULL OR q.capture_order > $2)
+          AND (p.delivery_id IS NULL OR p.status = 'pending')
+        ORDER BY q.capture_order LIMIT $3`, [upper, after ?? null, size]);
+      return { upper, rows };
+    });
+  }
+
   async function health() {
     const {reachable,workerReady}=await poolReadiness(pool,{schemaName,outboxTableName,progressTableName,streamTableName,auditTableName});
     let ready=workerReady && !closed && !streamFault;
@@ -441,7 +461,7 @@ function createPostgresOutboxWorker(input = {}) {
     if (ready && policyResolver) {
       try { await policyResolver.ready(); } catch { ready=false; }
     }
-    return Object.freeze({reachable,workerReady,ready});
+    return registry.health({ reachable, workerReady, ready }, registryPage);
   }
 
   async function backlog() {
@@ -507,6 +527,8 @@ function createPostgresOutboxWorker(input = {}) {
       const {source,row}=await lockedRows(client,deliveryId);
       if (!source || !row || row.status!=='quarantined' || row.lease_token || row.recoveries>=100 ||
           source.content_hash!==row.content_hash) throw failure('AUDIT_WORKER_RECOVERY_REJECTED');
+      const code = registry.conflict(source);
+      if (code) throw failure(code);
       const now=clock();
       const content=await preparedContent(source,row,now);
       if (Buffer.byteLength(content)+512>maxBytes) throw failure('AUDIT_WORKER_CAPACITY_EXCEEDED');

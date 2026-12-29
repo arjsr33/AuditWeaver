@@ -27,7 +27,7 @@ function uuid(value) {
 const deliveryKeys = ['maxEvents','groupSize','maxBytes','maxAttempts','baseDelayMs','maxDelayMs',
   'leaseMs','maxElapsedMs','statementTimeoutMs','lockTimeoutMs','streamId','integrityKey','keyId',
   'serviceName','environment','retentionDays','retentionPolicyVersion','policyResolver','now',
-  'eventRegistry','authorizeRecovery','warnPending'];
+  'eventRegistry','authorizeRecovery','warnPending','registryCompatibility','registryScanLimit','retentionMode'];
 
 // Both delivery paths use exactly the same preparation, policy replay, limits and signing.
 // The caller supplies its private error factory so no storage exception becomes a receipt.
@@ -43,8 +43,28 @@ function createWorkerCore(options, failure, failures) {
   const keyId = text(options.keyId, 'keyId', 80);
   const serviceName = text(options.serviceName, 'serviceName', 120);
   const environment = text(options.environment === undefined ? 'production' : options.environment, 'environment', 50);
-  const retentionDays = limit(options.retentionDays, 1, 36500);
-  const retentionPolicyVersion = text(options.retentionPolicyVersion, 'retentionPolicyVersion', 80);
+  const { retentionMode = 'fallback', registryCompatibility, registryScanLimit, retentionDays } = options;
+  if (registryCompatibility !== undefined && registryCompatibility !== 'strict') {
+    throw new TypeError("registryCompatibility must be 'strict' when supplied");
+  }
+  const registryOnly = retentionMode === 'registry-only';
+  if (!registryOnly && retentionMode !== 'fallback') throw new TypeError("retentionMode must be 'fallback' or 'registry-only'");
+  if (registryScanLimit !== undefined && ((!registryOnly && !registryCompatibility) ||
+    !Number.isSafeInteger(registryScanLimit) || registryScanLimit < 1 || registryScanLimit > 1000000)) {
+    throw new TypeError('registryScanLimit requires strict compatibility and an integer from 1 to 1000000');
+  }
+  let retentionPolicyVersion;
+  if (registryOnly) {
+    if (!eventRegistry) throw new TypeError('registry-only retention requires eventRegistry');
+    if (retentionDays !== undefined || options.retentionPolicyVersion !== undefined) {
+      throw new TypeError('Omit retentionDays and retentionPolicyVersion for registry-only retention');
+    }
+  } else {
+    if (!Number.isSafeInteger(retentionDays) || retentionDays < 1 || retentionDays > 36500) {
+      throw new TypeError('retentionDays must be an integer from 1 to 36500 for fallback retention');
+    }
+    retentionPolicyVersion = text(options.retentionPolicyVersion, 'retentionPolicyVersion', 80);
+  }
   const policyResolver = options.policyResolver;
   if (policyResolver !== undefined && !isOutboxPolicyResolver(policyResolver)) throw new TypeError('Worker policy resolver must come from the policy binding factory');
   limit(maxEvents, 1, 1000); limit(groupSize, 1, 64); limit(maxBytes, 4096, 16 * 1024 * 1024); limit(maxAttempts, 1, 100);

@@ -73,7 +73,7 @@ export const {
   CONTROL_CATALOG, createPostgresLifecycle, buildPostgresLifecycleSchema, buildPostgresLifecycleMigration,
   observeMongoCollection, createPrismaAuditExtension, PrismaAuditError,
   registerFastifyAudit, createNestAuditInterceptor,
-  createOutboxEventRegistry, createPostgresOutbox, buildPostgresOutboxSchema, prepareOutboxIntent,
+  createOutboxEventRegistry, resolveOutboxEventDefinition, createPostgresOutbox, buildPostgresOutboxSchema, prepareOutboxIntent,
   createPolicyRegistry, PolicySuppressionError, createAuditContext, AuditLogger, createAuditLogger, createExpressAuditMiddleware,
   COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES, STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics,
   PostgresAuditTransport, buildPostgresSchema, MemoryAuditTransport, MySqlAuditTransport, MariaDbAuditTransport, MsSqlAuditTransport, MongoDbAuditTransport,

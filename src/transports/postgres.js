@@ -1,4 +1,5 @@
 'use strict';
+const { strictMode, schemaStatus, compatible, sqlSchema } = require('./strict-schema');
 const { bindRows } = require('./postgres-values');
 const { optionsFor } = require('../options');
 
@@ -22,7 +23,9 @@ async function appendPostgresEvents(client, qualifiedTable, events) {
 
 class PostgresAuditTransport {
   constructor(options = {}) {
-  const { client, tableName = 'audit_events', schemaName = 'public' } = optionsFor(options,['client', 'tableName', 'schemaName'],'PostgreSQL transport');
+    const { client, tableName = 'audit_events', schemaName = 'public', strictSchema } =
+      optionsFor(options,['client', 'tableName', 'schemaName', 'strictSchema'],'PostgreSQL transport');
+    this.strictSchema = strictMode(strictSchema);
     if (!client || typeof client.query !== 'function') throw new TypeError('PostgresAuditTransport requires a pg client or pool with query(sql, values)');
     this.client = client;
     this.tableName = assertSafeIdentifier(tableName, 'tableName');
@@ -31,14 +34,21 @@ class PostgresAuditTransport {
   }
 
   async health() {
+    const unchecked = this.strictSchema ? schemaStatus() : undefined;
     try {
       const result = await this.client.query(
         "SELECT c.oid, has_schema_privilege(n.oid, 'USAGE') AS usable, has_table_privilege(c.oid, 'SELECT') AS readable, has_table_privilege(c.oid, 'INSERT') AS writable " +
         'FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace ' +
         "WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind IN ('r','p')", [this.schemaName, this.tableName]);
       const relation = result.rows[0];
-      if (!relation) return Object.freeze({reachable:true,tablePresent:false,ready:false,readReady:false,writeReady:false});
-      const fields = await this.client.query('SELECT attname FROM pg_catalog.pg_attribute WHERE attrelid=$1 AND attnum>0 AND NOT attisdropped', [relation.oid]);
+      if (!relation) return Object.freeze({reachable:true,tablePresent:false,ready:false,readReady:false,writeReady:false,...unchecked});
+      const fields = await this.client.query(this.strictSchema ?
+        `SELECT a.attname, CASE WHEN n.nspname='pg_catalog' THEN t.typname ELSE 'custom' END AS data_kind,
+          (NOT a.attnotnull)::int AS is_nullable_flag, (a.attgenerated<>'' OR a.attidentity<>'')::int AS is_generated_flag,
+          CASE WHEN a.atttypmod=-1 THEN -1 ELSE a.atttypmod-4 END AS char_capacity, a.atttypmod AS date_scale
+          FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid=a.atttypid
+          JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace WHERE a.attrelid=$1 AND a.attnum>0 AND NOT a.attisdropped` :
+        'SELECT attname FROM pg_catalog.pg_attribute WHERE attrelid=$1 AND attnum>0 AND NOT attisdropped', [relation.oid]);
       const columns = new Set(fields.rows.map(row=>row.attname));
       const missingColumns = Object.freeze(COLUMNS.filter(name=>!columns.has(name)));
       // Inspect actual non-partial unique key columns, independent of generated index names.
@@ -50,11 +60,12 @@ class PostgresAuditTransport {
       const uniqueKeys = indexes.rows.map(row=>row.names.join(','));
       const identityKeys = uniqueKeys.includes('event_id') && uniqueKeys.includes('stream_id,sequence_number');
       const readable = relation.readable===true, writable=relation.writable===true;
-      const compatible = relation.usable === true && identityKeys && !missingColumns.length;
+      const status = this.strictSchema ? sqlSchema(fields.rows, 'postgres') : undefined;
+      const structural = relation.usable === true && identityKeys && !missingColumns.length && compatible(status);
       return Object.freeze({reachable:true,tablePresent:true,readable,writable,missingColumns,identityKeys,
-        readReady:compatible && readable, writeReady:compatible && writable,
-        ready:compatible && readable && writable});
-    } catch { return Object.freeze({reachable:false,ready:false,readReady:false,writeReady:false}); }
+        ...status,readReady:structural && readable, writeReady:structural && writable,
+        ready:structural && readable && writable});
+    } catch { return Object.freeze({reachable:false,ready:false,readReady:false,writeReady:false,...unchecked}); }
   }
 
   async append(event) {

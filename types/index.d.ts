@@ -282,12 +282,15 @@ export class MemoryAuditTransport implements StorageAdapter {
 export interface OutboxEventDefinition {
   eventType:string;version:string;action:string;kind:OperationKind;results:readonly Result[];
   classification:Classification;severity:Severity;purposeCode:string;jurisdictions:readonly Jurisdiction[];
-  retention:{policyVersion:string} & ({days:number;months?:never}|{months:number;days?:never}); resourceType?:string;resourceOptionalOnFailure?:boolean;subjectType?:string;reasonCodes?:readonly string[];
+  retention:{policyVersion:string;startsAt?:'createdAt'|'occurredAt'} & ({days:number;months?:never}|{months:number;days?:never}); resourceType?:string;resourceOptionalOnFailure?:boolean;subjectType?:string;reasonCodes?:readonly string[];
   consent?:'given'|'withdrawn';allowAnonymous?:boolean;
 }
 declare const eventRegistryBrand:unique symbol;
 export interface OutboxEventRegistry<Single extends boolean=boolean> {readonly size:number;readonly singleTenant:Single;readonly [eventRegistryBrand]:true}
 export function createOutboxEventRegistry<Single extends boolean=false>(definitions:readonly OutboxEventDefinition[],options?:{singleTenant?:Single}):OutboxEventRegistry<Single>;
+export function resolveOutboxEventDefinition(registry:OutboxEventRegistry,
+  selector:{eventType:string;definitionVersion:string;definitionHash:string}):
+  Readonly<Pick<OutboxEventDefinition,'eventType'|'version'|'action'|'kind'|'classification'|'severity'|'resourceType'|'subjectType'> & {hash:string}>;
 export type OutboxConsumerRequest = { type:ConsumerRequestType;correlationId:string;requestedAt:string } & (
   | {phase:'received';respondedAt?:never;decision?:never;denialReason?:never}
   | {phase:'responded';respondedAt:string} & ({decision:'fulfilled';denialReason?:never} |
@@ -332,13 +335,15 @@ export function buildPostgresOutboxSchema(tableName?:string, schemaName?:string)
 export interface PostgresClientLike {
   query(statement: string, values?: any[]): Promise<{ rowCount: number | null; rows: any[] }>;
 }
-export type PostgresStorageHealth =
+type SchemaOptions = {strictSchema?:boolean};
+type SchemaDiagnostics = {readonly schemaChecked?:boolean;readonly incompatibleColumns?:readonly string[]};
+export type PostgresStorageHealth = SchemaDiagnostics & (
   | {readonly reachable:false;readonly readReady:false;readonly writeReady:false;readonly ready:false}
   | {readonly reachable:true;readonly tablePresent:false;readonly readReady:false;readonly writeReady:false;readonly ready:false}
-  | {readonly reachable:true;readonly tablePresent:true;readonly readable:boolean;readonly writable:boolean;readonly missingColumns:readonly string[];readonly identityKeys:boolean;readonly readReady:boolean;readonly writeReady:boolean;readonly ready:boolean};
+  | {readonly reachable:true;readonly tablePresent:true;readonly readable:boolean;readonly writable:boolean;readonly missingColumns:readonly string[];readonly identityKeys:boolean;readonly readReady:boolean;readonly writeReady:boolean;readonly ready:boolean});
 export class PostgresAuditTransport implements StorageAdapter {
   health():Promise<PostgresStorageHealth>;
-  constructor(options: { client: PostgresClientLike; tableName?: string; schemaName?: string });
+  constructor(options: SchemaOptions & { client: PostgresClientLike; tableName?: string; schemaName?: string });
   readonly adapterMetadata: StorageMetadata;
   append(event: AuditEvent): Promise<void>;
   query(filters?: QueryFilters): Promise<AuditEvent[]>;
@@ -351,10 +356,10 @@ export interface SqlExecuteOptions { execute: (statement: string, values: any[])
 export interface DatabaseTimeouts {statementTimeoutMs?:number;lockTimeoutMs?:number}
 export type MySqlNamespace = {databaseName?:string;schemaName?:never}|{schemaName?:string;databaseName?:never};
 export type MySqlConnection = DatabaseTimeouts & MySqlNamespace & {pool:{getConnection():Promise<any>}};
-export type MySqlDirectOptions = (SqlExecuteOptions & MySqlNamespace & {pool?:never;statementTimeoutMs?:never;lockTimeoutMs?:never}) |
-  (MySqlConnection & {tableName?:string;execute?:never});
+export type MySqlDirectOptions = SchemaOptions & ((SqlExecuteOptions & MySqlNamespace & {pool?:never;statementTimeoutMs?:never;lockTimeoutMs?:never}) |
+  (MySqlConnection & {tableName?:string;execute?:never}));
 export type PurgeBatch = {limit?:number;batchSize?:never}|{batchSize?:number;limit?:never};
-export type DatabaseStorageHealth = StorageHealth & Readonly<{reachable:boolean;tablePresent:boolean;identityKeys:boolean;
+export type DatabaseStorageHealth = SchemaDiagnostics & StorageHealth & Readonly<{reachable:boolean;tablePresent:boolean;identityKeys:boolean;
   missingColumns:readonly string[];readReady:boolean;writeReady:boolean;readable:boolean;writable:boolean}>;
 export class MySqlAuditTransport implements StorageAdapter {
   health():Promise<DatabaseStorageHealth>;
@@ -372,7 +377,7 @@ export interface MsSqlTypesLike { NVarChar(length?: number): any; DateTime2(scal
 export class MsSqlAuditTransport implements StorageAdapter {
   health():Promise<DatabaseStorageHealth>;
   readonly adapterMetadata: StorageMetadata;
-  constructor(options: DatabaseTimeouts & { pool: MsSqlPoolLike; sql: MsSqlTypesLike; tableName?: string; schemaName?: string });
+  constructor(options: SchemaOptions & DatabaseTimeouts & { pool: MsSqlPoolLike; sql: MsSqlTypesLike; tableName?: string; schemaName?: string });
   append(event: AuditEvent): Promise<void>;
   query(filters?: QueryFilters): Promise<AuditEvent[]>;
   purgeExpired(referenceDate?: Date | string, options?:PurgeBatch): Promise<{ deletedCount: number }>;
@@ -387,7 +392,7 @@ export interface MongoCollectionLike {
 export class MongoDbAuditTransport implements StorageAdapter {
   health():Promise<DatabaseStorageHealth>;
   readonly adapterMetadata: StorageMetadata;
-  constructor(options: DatabaseTimeouts & { collection: MongoCollectionLike });
+  constructor(options: SchemaOptions & DatabaseTimeouts & { collection: MongoCollectionLike });
   initialize(): Promise<void>;
   append(event: AuditEvent): Promise<void>;
   query(filters?: QueryFilters): Promise<AuditEvent[]>;
@@ -568,8 +573,8 @@ export type WorkerReceipt =
 export interface WorkerSchemaOptions {schemaName?:string;progressTableName?:string;streamTableName?:string}
 export function buildPostgresOutboxWorkerSchema(options?:WorkerSchemaOptions):string;
 export function buildPostgresOutboxMigration(input:Omit<WorkerSchemaOptions,'streamTableName'> & {fromVersion:1;outboxTableName?:string}):string;
-export function checkPostgresReadiness(input:WorkerSchemaOptions & {client:PostgresClientLike;outboxTableName?:string;auditTableName?:string;capacityLimited?:boolean}):
-  Promise<Readonly<{reachable:boolean;captureReady:boolean;workerReady:boolean;readReady:boolean;writeReady:boolean}>>;
+export function checkPostgresReadiness(input:SchemaOptions & WorkerSchemaOptions & {client:PostgresClientLike;outboxTableName?:string;auditTableName?:string;capacityLimited?:boolean}):
+  Promise<SchemaDiagnostics & Readonly<{reachable:boolean;captureReady:boolean;workerReady:boolean;readReady:boolean;writeReady:boolean}>>;
 export interface WorkerBacklog {
   readonly pending:number; readonly quarantined:number; readonly oldestPendingMs:number|null;
   readonly unknownOutcomes:number; readonly capacityWarning:boolean;
@@ -583,19 +588,24 @@ export interface WorkerMetrics {
   readonly unagedSucceeded:number; readonly attempts:number; readonly retries:number; readonly recoveries:number; readonly oldestPendingMs:number|null; readonly meanDeliveryMs:number|null;
   readonly pendingDelta:number|null; readonly unknownOutcomes:number; readonly capacityWarning:boolean;
 }
-export function createPostgresOutboxWorker<Auth=unknown>(options:WorkerSchemaOptions & {
+type WorkerRetention = {retentionMode?:'fallback';retentionDays:number;retentionPolicyVersion:string;eventRegistry?:OutboxEventRegistry} |
+  {retentionMode:'registry-only';retentionDays?:never;retentionPolicyVersion?:never;eventRegistry:OutboxEventRegistry};
+type RegistryPauseCode = 'AUDIT_WORKER_REGISTRY_MISMATCH'|'AUDIT_WORKER_REGISTRY_INCOMPLETE'|'AUDIT_WORKER_POLICY_NOT_READY';
+export function createPostgresOutboxWorker<Auth=unknown>(options:WorkerSchemaOptions & WorkerRetention & {
+  registryCompatibility?:'strict';registryScanLimit?:number;
   authorizeRecovery?:(action:'inspect'|'recover',credentials:Auth)=>boolean|Promise<boolean>;warnPending?:number;
   pool:{connect():Promise<PostgresClientLike & {release(destroy?:boolean):void}>}; streamId:string;integrityKey:string|NodeBuffer;keyId:string;
-  serviceName:string;retentionDays:number;retentionPolicyVersion:string;outboxTableName?:string;auditTableName?:string;environment?:string;
-  eventRegistry?:OutboxEventRegistry;policyResolver?:OutboxPolicyResolver;maxEvents?:number;groupSize?:number;maxBytes?:number;maxAttempts?:number;baseDelayMs?:number;maxDelayMs?:number;leaseMs?:number;maxElapsedMs?:number;statementTimeoutMs?:number;lockTimeoutMs?:number;now?:()=>Date
+  serviceName:string;outboxTableName?:string;auditTableName?:string;environment?:string;
+  policyResolver?:OutboxPolicyResolver;maxEvents?:number;groupSize?:number;maxBytes?:number;maxAttempts?:number;baseDelayMs?:number;maxDelayMs?:number;leaseMs?:number;maxElapsedMs?:number;statementTimeoutMs?:number;lockTimeoutMs?:number;now?:()=>Date
 }):{
-  health():Promise<Readonly<{reachable:boolean;workerReady:boolean;ready:boolean}>>;
+  health():Promise<Readonly<{reachable:boolean;workerReady:boolean;ready:boolean;registryReady?:boolean;
+    registryStatus?:'compatible'|'incompatible'|'incomplete'|'unchecked';registryChecked?:number;code?:RegistryPauseCode}>>;
   backlog():Promise<WorkerBacklog>;
   metrics():Promise<WorkerMetrics>;
   inspectQuarantine(credentials:Auth,count?:number):Promise<readonly Readonly<{deliveryId:string;attempts:number;recoveries:number;code:string|null;quarantinedAt:string}>[]>;
   recover(deliveryId:string,credentials:Auth):Promise<WorkerReceipt>;
   repairQueue(credentials:Auth,options?:{limit?:number;dryRun?:boolean}):Promise<WorkerQueueRepairReport>;
-  runOnce():Promise<{readonly succeeded:number;readonly retried:number;readonly quarantined:number;readonly unknown:number;readonly bytes:number;readonly receipts:readonly WorkerReceipt[]}>;
+  runOnce():Promise<{readonly succeeded:number;readonly retried:number;readonly quarantined:number;readonly unknown:number;readonly bytes:number;readonly receipts:readonly WorkerReceipt[];readonly code?:RegistryPauseCode}>;
   reconcile(deliveryId:string):Promise<WorkerReceipt|{readonly deliveryId:string;readonly status:'not_observed'}>;close():Promise<void>
 };
 
@@ -671,7 +681,7 @@ export type MySqlTransaction = {query:Function;execute:Function;beginTransaction
 export type MsSqlTransaction = {begin:Function;request:Function;commit:Function;rollback:Function};
 export type MongoDbTransaction = {inTransaction():boolean;abortTransaction():Promise<void>};
 export interface DatabaseTables extends OutboxProtection {auditTableName?:string;policyTableName?:string;registryTable?:string}
-export type DatabaseReadiness = Readonly<{reachable:boolean;ready:boolean;readReady:boolean;writeReady:boolean;captureReady:boolean;workerReady:boolean}>;
+export type DatabaseReadiness = SchemaDiagnostics & Readonly<{reachable:boolean;ready:boolean;readReady:boolean;writeReady:boolean;captureReady:boolean;workerReady:boolean}>;
 type Initialized = {initialize():Promise<void>};
 type BusinessFields = Record<string,string|number|boolean|null>;
 export type MongoDbBusinessOperation = {collection:string} & (
@@ -694,7 +704,7 @@ export type DatabaseOutbox<Tx,Single extends boolean,Mongo extends boolean> =
     Promise<{status:'committed';transactionId:string;receipts:readonly OutboxReceipt[];value:T|undefined}|
       {status:'already_committed';transactionId:string;receipts:readonly OutboxReceipt[]}>;
 };
-type ShareOptions<T> = Omit<T,'pool'|'schemaName'>;
+type ShareOptions<T> = T extends unknown ? Omit<T,'pool'|'schemaName'> : never;
 type CaptureOptions<S extends boolean> = Omit<ShareOptions<PostgresOutboxOptions<S>>,'batchAdmission'>;
 type Binding<A> = {policyHistory:OutboxPolicyHistory<A>;policyCredentials:A;policyRevision:PolicyRevision};
 type SignerOptions<S extends boolean> = ShareOptions<Parameters<typeof createPostgresTransactionSigner<S>>[0]>;
@@ -745,7 +755,7 @@ export function createMySqlTransactionSigner<S extends boolean>(options:MySqlCon
   append(tx:MySqlTransaction,input:OutboxTransaction<S>,additional?:readonly OutboxIntent[]):ReturnType<ReturnType<typeof createPostgresTransactionSigner<S>>['append']>
 };
 export function createMySqlLifecycle<A,S extends boolean=false>(options:MySqlConnection & LifecycleConfig<A,S>):DatabaseLifecycle<A,S>;
-export function checkMySqlReadiness(options:MySqlConnection & DatabaseTables):Promise<DatabaseReadiness>;
+export function checkMySqlReadiness(options:MySqlConnection & DatabaseTables & SchemaOptions):Promise<DatabaseReadiness>;
 export function verifyMySqlSnapshot(options:MySqlConnection & SnapshotOptions):ReturnType<typeof verifyPostgresSnapshot>;
 export function captureMySqlContinuityReference(options:MySqlConnection & ContinuityOptions):Promise<ContinuityResult>;
 export const compareMySqlContinuityReferences:CompareContinuity;
@@ -764,7 +774,7 @@ export function createMariaDbTransactionSigner<S extends boolean>(options:MySqlC
   append(tx:MySqlTransaction,input:OutboxTransaction<S>,additional?:readonly OutboxIntent[]):ReturnType<ReturnType<typeof createPostgresTransactionSigner<S>>['append']>
 };
 export function createMariaDbLifecycle<A,S extends boolean=false>(options:MySqlConnection & LifecycleConfig<A,S>):DatabaseLifecycle<A,S>;
-export function checkMariaDbReadiness(options:MySqlConnection & DatabaseTables):Promise<DatabaseReadiness>;
+export function checkMariaDbReadiness(options:MySqlConnection & DatabaseTables & SchemaOptions):Promise<DatabaseReadiness>;
 export function verifyMariaDbSnapshot(options:MySqlConnection & SnapshotOptions):ReturnType<typeof verifyPostgresSnapshot>;
 export function captureMariaDbContinuityReference(options:MySqlConnection & ContinuityOptions):Promise<ContinuityResult>;
 export const compareMariaDbContinuityReferences:CompareContinuity;
@@ -783,7 +793,7 @@ export function createMsSqlTransactionSigner<S extends boolean>(options:MsSqlCon
   append(tx:MsSqlTransaction,input:OutboxTransaction<S>,additional?:readonly OutboxIntent[]):ReturnType<ReturnType<typeof createPostgresTransactionSigner<S>>['append']>
 };
 export function createMsSqlLifecycle<A,S extends boolean=false>(options:MsSqlConnection & LifecycleConfig<A,S>):DatabaseLifecycle<A,S>;
-export function checkMsSqlReadiness(options:MsSqlConnection & DatabaseTables):Promise<DatabaseReadiness & Readonly<{snapshotReady:boolean}>>;
+export function checkMsSqlReadiness(options:MsSqlConnection & DatabaseTables & SchemaOptions):Promise<DatabaseReadiness & Readonly<{snapshotReady:boolean}>>;
 export function verifyMsSqlSnapshot(options:MsSqlConnection & SnapshotOptions):ReturnType<typeof verifyPostgresSnapshot>;
 export function captureMsSqlContinuityReference(options:MsSqlConnection & ContinuityOptions):Promise<ContinuityResult>;
 export const compareMsSqlContinuityReferences:CompareContinuity;
@@ -798,7 +808,7 @@ export function createMongoDbTransactionSigner<S extends boolean>(options:MongoD
   append(tx:MongoDbTransaction,input:OutboxTransaction<S>,additional?:readonly OutboxIntent[]):ReturnType<ReturnType<typeof createPostgresTransactionSigner<S>>['append']>
 };
 export function createMongoDbLifecycle<A,S extends boolean=false>(options:MongoDbConnection & LifecycleConfig<A,S>):DatabaseLifecycle<A,S> & Initialized;
-export function checkMongoDbReadiness(options:MongoDbConnection & DatabaseTables):Promise<DatabaseReadiness>;
+export function checkMongoDbReadiness(options:MongoDbConnection & DatabaseTables & SchemaOptions):Promise<DatabaseReadiness>;
 export function verifyMongoDbSnapshot(options:MongoDbConnection & SnapshotOptions):ReturnType<typeof verifyPostgresSnapshot>;
 export function captureMongoDbContinuityReference(options:MongoDbConnection & ContinuityOptions):Promise<ContinuityResult>;
 export const compareMongoDbContinuityReferences:CompareContinuity;

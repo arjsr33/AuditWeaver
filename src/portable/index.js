@@ -1,4 +1,5 @@
 'use strict';
+const { strictMode, schemaStatus } = require('../transports/strict-schema');
 
 const {optionsFor}=require('../options');
 const {createStore,engines,storeKeys}=require('./store');
@@ -30,16 +31,19 @@ function build(engine,part,input={}) {
 }
 
 async function readiness(engine,input) {
-  const store=createStore(engine,optionsFor(input,storeKeys,'Readiness'));
+  const config=optionsFor(input,[...storeKeys,'strictSchema'],'Readiness');
+  const strictSchema=strictMode(config.strictSchema);
+  const store=createStore(engine,config);
   const unavailable={ready:false,reachable:false,readReady:false,writeReady:false,captureReady:false,workerReady:false};
   if(engine==='mssql') unavailable.snapshotReady=false;
   try {
-    const result=await store.readiness();
+    const result=await store.readiness(strictSchema);
     const flags={};
     for(const flag of Object.keys(unavailable))flags[flag]=result[flag]===true;
+    if(strictSchema)Object.assign(flags,schemaStatus(result.schemaChecked,result.incompatibleColumns));
     flags.ready=flags.readReady&&flags.writeReady&&flags.captureReady&&flags.workerReady;
     return Object.freeze(flags);
-  } catch{return Object.freeze(unavailable);}
+  } catch{return Object.freeze({...unavailable,...(strictSchema&&schemaStatus())});}
 }
 
 function validate(engine,input) {
