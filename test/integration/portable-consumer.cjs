@@ -24,9 +24,12 @@ assert.equal(load.resolve('auditweaver'),join(temp,'node_modules/auditweaver/src
 
 // Only borrow the harness's connection and isolated database cleanup. All
 // schema creation, transactions and verification use the installed entry.
+const {boundaries}=require('./retention-boundaries');
+test('postgres installed retention boundaries',()=>require('./registry-fixture').postgres(
+  ({options})=>boundaries(api,'Postgres',options),api));
 const connections=(engine,name,admin,options,work)=>work(options);
 for(const [engine,name] of Object.entries({mysql:'MySql',mariadb:'MariaDb',mssql:'MsSql',mongodb:'MongoDb'})) {
-  test(engine+' installed consumer',()=>fixture(engine,async options=>{
+  const withStorage=work=>fixture(engine,async options=>{
     const key=randomBytes(32),streamId=randomUUID(),deliveryId=randomUUID();
     const outbox=api['create'+name+'Outbox'](options);
     const worker=api['create'+name+'OutboxWorker']({...options,integrityKey:key,keyId:'a',streamId,
@@ -43,6 +46,11 @@ for(const [engine,name] of Object.entries({mysql:'MySql',mariadb:'MariaDb',mssql
       }
       assert.equal((await outbox.health()).captureReady,true);
       assert.equal((await worker.health()).workerReady,true);
+      await work({options,worker,outbox,key,deliveryId});
+    }finally {await worker.close();}
+  },connections);
+  test(engine+' installed retention boundaries',()=>withStorage(({options})=>boundaries(api,name,options)));
+  test(engine+' installed consumer',()=>withStorage(async ({options,worker,outbox,key,deliveryId})=>{
       const descriptor={transactionId:randomUUID(),tenantId:randomUUID(),correlationId:randomUUID(),
         actor:{type:'service',id:randomUUID()},intent:{deliveryId,kind:'update',result:'success',occurredAt:new Date().toISOString()}};
       assert.equal((await outbox.transaction(descriptor,()=>{})).status,'committed');
@@ -51,6 +59,5 @@ for(const [engine,name] of Object.entries({mysql:'MySql',mariadb:'MariaDb',mssql
       const verified=await api['verify'+name+'Snapshot']({...options,keys:key});
       assert.equal(verified.valid,true);
       assert.equal(verified.checked,1);
-    }finally {await worker.close();}
-  },connections));
+  }));
 }

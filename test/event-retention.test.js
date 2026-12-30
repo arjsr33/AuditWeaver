@@ -92,3 +92,31 @@ test('example preserves the primary rejection, exposes close-only faults and wai
   await assert.rejects(withAuditLogger(logger,async()=>{throw null;}),e=>e===null);
   assert.equal(count,2);
 });
+
+test('selected-change demo preserves a failed append and rolls through failing cleanup',()=>{
+  // Run the real entry point, replacing only its isolated pg pool in the child.
+  const result=require('node:child_process').spawnSync(process.execPath,['-e',`
+    require('pg').Pool=class {
+      async connect(){
+        return {async query(command){return {command,rowCount:0};},release(){}};
+      }
+      async query(text){
+        if (text.startsWith('INSERT INTO') && text.includes('audit_events')) {
+          console.log('append');
+          throw new Error('synthetic append failure');
+        }
+        if (text.startsWith('DROP SCHEMA')) {
+          console.log('drop');
+          throw new Error('synthetic cleanup failure');
+        }
+      }
+      async end(){console.log('end');}
+    };
+    require('node:module').runMain();
+  `,require.resolve('../examples/transaction-selected-changes.cjs')],{
+    encoding:'utf8',timeout:10000,env:{AUDIT_EXAMPLE_DATABASE_URL:'fixture',AUDIT_EXAMPLE_ALLOW_TEMP_SCHEMA:'1'}
+  });
+  assert.equal(result.status,1);
+  assert.deepEqual(JSON.parse(result.stderr),{code:'AUDIT_SOURCE_AUDIT_FAILED',businessOutcome:'rolled_back'});
+  assert.deepEqual(result.stdout.trim().split(/\s+/u),['append','drop','end']);
+});

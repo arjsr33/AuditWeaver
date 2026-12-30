@@ -100,6 +100,17 @@ async function mysqlCheckout(pool, maria, limits, callback, external) {
 
 // node-mssql query() uses sp_executesql. SET applies only within this RPC,
 // including when the request terminates abnormally. Do not use batch().
+// Tedious can check the local year before encoding a UTC DateTime2. In
+// positive offsets the final UTC day can look like year 10000. Bind that
+// day as ISO 8601 text for SQL Server's lossless conversion to datetime2(3).
+function msInput(request, sql, name, type, value) {
+  if (value instanceof Date && value.getUTCFullYear() === 9999 &&
+      value.getUTCMonth() === 11 && value.getUTCDate() === 31) {
+    return request.input(name, sql.NVarChar(23), value.toISOString().slice(0, -1));
+  }
+  return request.input(name, type, value);
+}
+
 function msQuery(request, statement, limits) {
   const lock = limits.lockTimeoutMs;
   return request.query(lock===undefined ? statement : 'SET LOCK_TIMEOUT '+lock+';\n'+statement);
@@ -135,4 +146,4 @@ async function withPoolGuard(pool,work) {
   }
 }
 
-module.exports = { withPoolGuard, namespace, qualify, timeouts, deleteLimit, guard, mysqlResult, mysqlCheckout, msQuery, msRequest };
+module.exports = { msInput, withPoolGuard, namespace, qualify, timeouts, deleteLimit, guard, mysqlResult, mysqlCheckout, msQuery, msRequest };

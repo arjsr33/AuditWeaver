@@ -9,7 +9,7 @@ const { assertSafeIdentifier, dateValue, guardPostgresClient } = require('../tra
 const { normalizeOutboxPolicyBinding, isOutboxPolicyAdmission, isOutboxPolicyError } = require('./policy-bound-outbox');
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
-const { kinds: KINDS, results: RESULTS, selectors, registeredFields, eventFacts, definitionFor, assertRegistry } = require('./event-registry');
+const { kinds: KINDS, results: RESULTS, selectors, assertOccurrenceRetention, registeredFields, eventFacts, definitionFor, assertRegistry } = require('./event-registry');
 const { optionsFor } = require('../options');
 const INTENT_FIELDS = ['deliveryId', 'occurredAt', 'kind', 'result', 'resourceId', 'sensitivity', 'bulk', ...selectors];
 const TRANSACTION_FIELDS = ['transactionId', 'tenantId', 'actor', 'correlationId', 'intent'];
@@ -53,15 +53,15 @@ function choice(input, values) {
   return input;
 }
 
-function prepareOutboxIntent(input, eventRegistry) {
-  assertRegistry(eventRegistry);
-  record(input, eventRegistry ? INTENT_FIELDS : INTENT_FIELDS.filter(k=>!selectors.includes(k)), ['deliveryId', 'occurredAt', 'kind', 'result']);
+function operationIdentity(input) {
   if (typeof input.occurredAt !== 'string') throw new TypeError('Outbox occurrence time requires an explicit ISO timestamp');
-  const intent = {
+  return {
     deliveryId: uuid(input.deliveryId), occurredAt: dateValue(input.occurredAt).toISOString(),
-    kind: choice(input.kind, KINDS), result: choice(input.result, RESULTS)
+    kind: choice(input.kind, KINDS)
   };
-  if (Object.hasOwn(input, 'resourceId')) intent.resourceId = uuid(input.resourceId);
+}
+
+function validateOperationDetails(input, intent) {
   if (Object.hasOwn(input, 'sensitivity')) intent.sensitivity = choice(input.sensitivity, ['public', 'internal', 'confidential', 'restricted']);
   if (intent.kind === 'read' && !['confidential', 'restricted'].includes(intent.sensitivity)) {
     throw new TypeError('Outbox read evidence requires an explicit sensitive classification');
@@ -73,6 +73,14 @@ function prepareOutboxIntent(input, eventRegistry) {
     if (kind === 'read' && !['confidential', 'restricted'].includes(intent.sensitivity)) throw new TypeError('Outbox read evidence requires an explicit sensitive classification');
     intent.bulk = { kind, count: input.bulk.count };
   } else if (Object.hasOwn(input, 'bulk')) throw new TypeError('Outbox bulk summary requires a bulk operation');
+}
+
+function prepareOutboxIntent(input, eventRegistry) {
+  assertRegistry(eventRegistry);
+  record(input, eventRegistry ? INTENT_FIELDS : INTENT_FIELDS.filter(k=>!selectors.includes(k)), ['deliveryId', 'occurredAt', 'kind', 'result']);
+  const intent = { ...operationIdentity(input), result: choice(input.result, RESULTS) };
+  if (Object.hasOwn(input, 'resourceId')) intent.resourceId = uuid(input.resourceId);
+  validateOperationDetails(input, intent);
   if (eventRegistry) Object.assign(intent,registeredFields(input,eventRegistry,uuid));
   return deepFreeze(intent);
 }
@@ -198,12 +206,11 @@ function deferredIntents(eventRegistry) {
     const d = definitionFor(eventRegistry,intent);
     if (d.kind !== intent.kind || (context.actor.type === 'anonymous' && !d.allowAnonymous) ||
       Boolean(d.subjectType) !== Object.hasOwn(intent,'subjectId')) throw new TypeError('Invalid deferred primary facts');
-    uuid(intent.deliveryId);
+    const known = operationIdentity(intent);
+    assertOccurrenceRetention(d, known.occurredAt);
+    validateOperationDetails(intent, known);
     if (Object.hasOwn(intent,'subjectId')) uuid(intent.subjectId);
     if (Object.hasOwn(intent,'requestId')) uuid(intent.requestId);
-    const {deliveryId,occurredAt,kind,sensitivity,bulk} = intent;
-    prepareOutboxIntent({ deliveryId,occurredAt,kind,result:'unknown',...(sensitivity !== undefined ? {sensitivity}:{}),
-      ...(bulk !== undefined ? {bulk}:{}) });
     return deepFreeze({ ...context,intent });
   }
 
@@ -639,4 +646,4 @@ DO $body$ BEGIN
 END $body$;`;
 }
 
-module.exports = { envelopeHash, deferredIntents, verifiedReceipts, receiptList, positiveLimit, businessStatement, rejected, isCaptureError:e=>failures.has(e), additionalIntents, prepareTransaction, preparedEnvelope, readStored, captureKeys, INTENT_FIELDS, prepareOutboxIntent, createPostgresOutbox, buildPostgresOutboxSchema };
+module.exports = { ENVELOPE_FIELDS: Object.freeze(ENVELOPE_FIELDS), envelopeHash, deferredIntents, verifiedReceipts, receiptList, positiveLimit, businessStatement, rejected, isCaptureError:e=>failures.has(e), additionalIntents, prepareTransaction, preparedEnvelope, readStored, captureKeys, INTENT_FIELDS, prepareOutboxIntent, createPostgresOutbox, buildPostgresOutboxSchema };

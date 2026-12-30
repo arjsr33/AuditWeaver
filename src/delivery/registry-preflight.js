@@ -3,7 +3,7 @@
 const { canonicalStringify } = require('../integrity');
 const { snapshotJson } = require('../validation');
 const { code, definitionFor, kinds, results } = require('./event-registry');
-const { envelopeHash, readStored } = require('./postgres-outbox');
+const { ENVELOPE_FIELDS, envelopeHash, readStored } = require('./postgres-outbox');
 const { uuid } = require('./worker-shared');
 
 const MISMATCH = 'AUDIT_WORKER_REGISTRY_MISMATCH';
@@ -24,7 +24,9 @@ function checkConfiguration(value) {
 // against its exact definition on every preparation and delivery.
 function intactSelector(source, data) {
   const text = source.intent_json;
-  if (!code(data.eventType) || !code(data.definitionVersion) ||
+  if (!data || Object.getPrototypeOf(data) !== Object.prototype ||
+      !Object.keys(data).every(field => ENVELOPE_FIELDS.includes(field)) ||
+      !code(data.eventType) || !code(data.definitionVersion) ||
       typeof data.definitionHash !== 'string' || !/^[a-f0-9]{64}$/u.test(data.definitionHash) ||
       typeof data.isPrimary !== 'boolean' || data.isPrimary !== source.is_primary ||
       uuid(data.transactionId) !== source.transaction_id || uuid(data.deliveryId) !== source.delivery_id ||
@@ -33,7 +35,15 @@ function intactSelector(source, data) {
       envelopeHash(3, text) !== source.content_hash) return false;
   uuid(data.correlationId);
   if (data.tenantId !== null) uuid(data.tenantId);
-  if (data.actor.type !== 'anonymous') uuid(data.actor.id);
+  const { actor } = data;
+  if (!actor || Object.getPrototypeOf(actor) !== Object.prototype || !Object.hasOwn(actor, 'type')) return false;
+  if (actor.type === 'anonymous') {
+    if (Object.keys(actor).length !== 1) return false;
+  } else {
+    if (!['user', 'service', 'system', 'job'].includes(actor.type) ||
+        Object.keys(actor).length !== 2 || !Object.hasOwn(actor, 'id')) return false;
+    uuid(actor.id);
+  }
   return canonicalStringify(snapshotJson(data, {
     maxBytes: 4096, maxNodes: 128, maxDepth: 6, rejectUnsafeKeys: true
   })) === text;
@@ -68,7 +78,10 @@ function registryGuard({ registryCompatibility, retentionMode, eventRegistry, po
   // must independently check every claim, including captures after this scan.
   async function health(base, page) {
     if (!strict) return Object.freeze(base);
-    let checked = 0, after, upper;
+    // Portable queues may still contain terminal hints. Allow one extra
+    // page of cursor advancement and fail closed under sustained drift.
+    const maxHints = registryScanLimit + 128;
+    let checked = 0, examined = 0, after, upper;
     const status = (registryStatus, reason) => Object.freeze({
       ...base, ready: base.ready && registryStatus === 'compatible',
       registryReady: registryStatus === 'compatible', registryStatus, registryChecked: checked,
@@ -76,17 +89,24 @@ function registryGuard({ registryCompatibility, retentionMode, eventRegistry, po
     });
     if (!base.ready) return status('unchecked');
     try {
-      while (checked < registryScanLimit) {
-        const size = Math.min(128, registryScanLimit - checked);
+      while (examined < maxHints) {
+        // Preserve small scans on clean queues. Once stale hints appear,
+        // read full pages even if only one active slot remains.
+        const remaining = registryScanLimit - checked;
+        const size = Math.min(128, examined === checked && remaining ? remaining : maxHints - examined);
         const result = await page(after, upper, size + 1);
         upper = result.upper;
         for (const row of result.rows.slice(0, size)) {
+          examined++;
+          after = row.capture_order;
+          if (row.terminalHint === true) continue;
+          if (checked === registryScanLimit) return status('incomplete', INCOMPLETE);
           checked++;
           const reason = conflict(row);
           if (reason) return status('incompatible', reason);
-          after = row.capture_order;
         }
         if (result.rows.length <= size) return status('compatible');
+        if (checked === registryScanLimit && result.rows[size].terminalHint !== true) break;
       }
       return status('incomplete', INCOMPLETE);
     } catch { return status('unchecked'); }

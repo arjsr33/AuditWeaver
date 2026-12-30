@@ -20,6 +20,28 @@ SQL compares the standard signed-event columns with the engine DDL, including wi
 
 On MongoDB allow collection metadata inspection (`listCollections`) in addition to index inspection (`listIndexes`). A standard collection without an enforcing validator passes the shape check. A simple object `$jsonSchema` can constrain field types and maximum lengths. Unsupported enforcing validators and unavailable metadata fail closed. Existing documents are not scanned. Where a writer cannot inspect metadata, use a separate deployment check and keep its privileges narrow.
 
+## Select a role and gate startup
+
+Copy the [tested CommonJS helper](../examples/readiness.cjs) into trusted application code. Provide the engine's readiness function and the same connection, namespace and table options as the process being checked. The helper opts into strict schema inspection and maps `ready` for the chosen role.
+
+| Role | Required evidence on reachable storage |
+| --- | --- |
+| `writer` / `reader` | Successful shape check and `writeReady` / `readReady` respectively |
+| `producer` | `captureReady` for source and queue, independent of the destination audit table |
+| `snapshot` (SQL Server) | Successful shape check, `readReady` and `snapshotReady` |
+| `delivery` | Successful shape check and storage `workerReady`, plus local worker `ready` and `registryReady` |
+
+```js
+const { probeRole, startDelivery } = require('./readiness.cjs')
+// Inside an async host function. Use separate pools with the appropriate grants.
+const writer = await probeRole('writer', checkPostgresReadiness, { client: writerPool, schemaName })
+if (!writer.ready) throw new Error('Writer unavailable')
+// The worker uses registryCompatibility: 'strict' or registry-only retention.
+await startDelivery(checkPostgresReadiness, { client: deliveryPool, schemaName }, worker, { signal })
+```
+
+The host supplies an AbortSignal and owns worker and pool cleanup. The helper starts zero polls when either check fails. Fix storage or configuration, then run the checks again. The loop checks worker health again at startup. Use a cheap process heartbeat for liveness. Keep backlog scans off frequent liveness probes. See [CLI output](CLI_AND_EXPORT.md) for the bounded diagnostic fields.
+
 ## Avoid quarantining valid work during deployment
 
 ```js
@@ -40,7 +62,7 @@ try {
 }
 ```
 
-Use the matching worker factory on each engine. In strict mode `workerReady` describes the database prerequisites. Gate startup on **ready**. Health also returns `registryChecked` (rows examined), `registryReady`, `registryStatus` and an optional `code`.
+Use the matching worker factory on each engine. In strict mode `workerReady` describes the database prerequisites. Gate startup on **ready**. Health also returns `registryChecked` (active entries examined), `registryReady`, `registryStatus` and an optional `code`.
 
 | Status | Operator action |
 | --- | --- |
@@ -50,6 +72,8 @@ Use the matching worker factory on each engine. In strict mode `workerReady` des
 | unchecked | Check storage, stream, policy readiness and connectivity. Treat this as unavailable. |
 
 The scan uses the active queue, including delayed and leased work, in pages of 128 with one lookahead. It stops at a high-water mark, the first conflict or the configured bound (default 10,000, range 1–1,000,000). Use it at startup and on registry changes. Cost increases with backlog. Concurrent commits and completed work can change the result. A scan cannot prove source integrity, queue completeness or policy history availability.
+
+On portable engines a stale queue hint for an already succeeded or quarantined delivery advances the cursor without consuming an active slot. Each scan examines at most `registryScanLimit + 128` raw entries, with one lookahead per page. If hints exhaust that allowance with more rows ahead, expect `incomplete`. PostgreSQL filters terminal entries in SQL. Unexpected envelope fields or malformed actor shapes go to full source validation and can be quarantined as `AUDIT_WORKER_SOURCE_INVALID`. The preflight alone never approves signing.
 
 Each locked claim independently checks configuration. A conflicting group stays pending without a new attempt, lease or quarantine. A direct `runOnce()` checks the claims it reaches and can finish earlier groups. Inspect its counts and receipts even when a code is present. The supervisor `runAuditWorker` checks readiness at startup and stops on a configuration code. Correct the configuration and restart. Malformed sources still go through ordinary validation. Already quarantined work still requires authorized inspection and recovery. Omitting strict mode retains the existing handling of unresolvable source definitions, including possible quarantine.
 
@@ -70,6 +94,8 @@ const type = summary.resourceType
 The frozen result contains `eventType`, `version`, `hash`, `action`, `kind`, `classification`, `severity` and declared resource and subject types. Missing, extra or mismatched selector fields throw. This helper does no I/O, authorizes no reads and cannot authenticate a source row. Keep raw identifiers and intent data out of diagnostics.
 
 The default retention basis is the first preparation time for delivery or signing time for a provisional batch. Approve a **new** definition revision to use event time, for example `retention: { months: 1, policyVersion: 'r2', startsAt: 'occurredAt' }`. An explicit `'createdAt'` also changes the definition hash. Leave the field absent on existing revisions. Supply a trusted occurrence timestamp, with application clock and skew checks. Future times extend the deadline. Calendar months clamp to the last valid UTC day. A delayed event may already be expired when signed. It is still delivered, with its real creation time and signed deadline. Retries reuse preparation. No new deletion runs automatically. Continue to honor holds and use [authorized lifecycle operations](LIFECYCLE.md).
+
+For `startsAt: 'occurredAt'`, ordinary and deferred capture and reconciliation reject an out-of-range deadline before database access. External effects inside callbacks cannot be rolled back. Keep messages and HTTP requests outside the transaction and reconcile uncertain outcomes before dispatch.
 
 ## Preserve the first failure during shutdown
 

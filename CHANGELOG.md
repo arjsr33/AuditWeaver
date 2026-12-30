@@ -2,7 +2,7 @@
 
 See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#versions-and-upgrades). Dates are UTC.
 
-## 0.1.2 - 2026-12-29
+## 0.1.2 - 2026-12-30
 
 **Highlights.** Optional value scrubbing, supervised delivery, signed evidence access, strict readiness, registry retention and four more transactional backends.
 
@@ -24,6 +24,10 @@ See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#ve
 - Supply a separate logger and an approved operator reference for authorized tenant queries and exports. Read the [failure and delivery guarantees](docs/API_GUIDE.md#evidence-access-auditing) first.
 
 ### Candidate corrections
+
+- Reject unrepresentable occurrence-based deadlines before any callback or lookup, including deferred capture and reconciliation on all five engines.
+- Route malformed envelope keys and actor shapes through normal source validation. Exclude stale terminal hints from the active registry budget and bound the extra queue work.
+- Report strict schema counts, snapshot capability and sanitized registry status in the CLI. Add [role probes and startup checks](docs/DELIVERY_CHECKS.md) and preserve primary errors in shutdown examples.
 
 - Keep a live stream head's entire transaction available for reconciliation. Retry incomplete queue sweeps and clean confirmed orphan and terminal queue entries without discarding live evidence.
 - Check effective queue permissions, SQL Server isolation settings and the primary transaction index. Expose `snapshotReady` separately on SQL Server.

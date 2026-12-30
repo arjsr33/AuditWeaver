@@ -409,9 +409,11 @@ function workerForStore(engine, options, store) {
       const terminal = indexed(await tx.find('progress', {
         delivery_id: ids, status: ['succeeded', 'quarantined']
       }, { limit: ids.length }));
-      // Preserve the queue cursor even for an orphaned or stale terminal hint.
-      const rows = queue.map(row => terminal.has(row.delivery_id) ? row :
-        { ...sources.get(row.delivery_id), capture_order: row.capture_order });
+      // Only confirmed terminal progress can exempt a hint from the active
+      // scan. Never infer terminal status from a missing or malformed source.
+      const rows = queue.map(row => ({
+        ...sources.get(row.delivery_id), capture_order: row.capture_order, terminalHint: terminal.has(row.delivery_id)
+      }));
       return { upper, rows };
     }, { readOnly: true });
   }

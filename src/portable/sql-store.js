@@ -4,7 +4,7 @@ const {randomBytes}=require('node:crypto');
 const {tables}=require('./shape');
 const {buildSqlSchema}=require('./sql-schema');
 const {statements,busy}=require('./sql-statements');
-const {namespace,timeouts,mysqlCheckout,msQuery,msRequest,withPoolGuard}=require('./sql-driver');
+const {namespace,timeouts,mysqlCheckout,msInput,msQuery,msRequest,withPoolGuard}=require('./sql-driver');
 const {readiness}=require('./sql-metadata');
 
 function mssqlType(sql,type) {
@@ -20,7 +20,7 @@ function mssqlExecute(connection,sql,limits) {
   return async (text,values=[],types=[])=>{
     const request=msRequest(connection,limits);
     values.forEach((v,i)=>{
-      if(types[i])request.input('p'+i,mssqlType(sql,types[i]),v);
+      if(types[i])msInput(request,sql,'p'+i,mssqlType(sql,types[i]),v);
       else request.input('p'+i,v);
     });
     let result;

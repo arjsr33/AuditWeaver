@@ -1,8 +1,7 @@
 'use strict';
 const { randomBytes } = require('node:crypto');
-const api = require('auditweaver');
 
-async function postgres(work) {
+async function postgres(work, api = require('auditweaver')) {
   const { Pool } = require('pg');
   const pool = new Pool({ host: '127.0.0.1', port: Number(process.env.AUDIT_POSTGRES_PORT || 15432),
     user: 'postgres', password: process.env.AUDIT_TEST_DB_PASSWORD, database: 'auditweaver_test',

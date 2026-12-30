@@ -185,3 +185,16 @@ test('MongoDB uses separate envelope, majority acknowledgements, exact filters a
   collection.insertOne = async () => ({ acknowledged: false });
   await assert.rejects(transport.append(record), /not acknowledged/);
 });
+
+test('SQL Server binds the last UTC deadline without a driver-local year overflow', async () => {
+  const args = {};
+  const pool = { request: () => ({
+    input(name, type, value) { args[name] = { type, value }; },
+    async query() { return { rowsAffected: [1] }; }
+  }) };
+  const transport = new MsSqlAuditTransport({ pool, sql: fakeSqlTypes() });
+  const until = '9999-12-31T23:59:59.999Z';
+  await transport.append(event(1, { retention: { legalHold: false, retainUntil: until } }));
+  assert.deepEqual(args.p10, { type: { name: 'NVarChar', length: 23 }, value: until.slice(0, -1) });
+  assert.deepEqual(args.p9.type, { name: 'DateTime2', scale: 3 });
+});

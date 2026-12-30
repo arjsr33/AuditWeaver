@@ -66,9 +66,11 @@ try {
     assert.equal(verifyEvent(stored, key), true);
     console.log('Verified', stored.eventType, 'for', stored.tenantId);
   });
-} finally {
-  await logger.close();
+} catch (error) {
+  try { await logger.close(); } catch { /* Preserve the operation error. */ }
+  throw error;
 }
+await logger.close();
 ```
 
 Expected output: `Verified document.access.granted for org-example`. The example supplies a successful business fact. In your application, emit it at the point where you can establish that access was granted. A successful call to `audit.log()` tells you that the configured transport acknowledged the event.

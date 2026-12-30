@@ -4,6 +4,8 @@ Use this checklist for **every release**, including documentation and maintenanc
 
 ## Prepare the release commit
 
+- [ ] Confirm the full checkout and setup-node commit pins against upstream tags, runner compatibility, support for all workflow inputs and Node matrices, and exact-SHA release dependencies. Verify the installed role checks on the same tarball as the database consumer. Record any initial supply-chain failures alongside reruns. Unresolved failures block publication.
+
 - [ ] Verify [storage shape, registry and retention behavior](DELIVERY_CHECKS.md) on all five engines. Confirm default health shapes and historical definition hashes, check both logger failure paths, and exercise the bounded scan on a disposable backlog before approving a release.
 
 - [ ] Confirm the target and upgrade path against [versioning](VERSIONING.md). Review public exports, declarations, defaults, grants, schema and historical evidence. Record any breaking changes and rollback limits. Check package owners, repository, license, private reporting channel and trusted publisher settings.

@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const api = require('auditweaver');
 const { tables } = require('../src/portable/shape');
+const { auditHealth } = require('../src/portable/sql-metadata');
 const { sqlSchema, mongoSchema } = require('../src/transports/strict-schema');
 
 const engines = ['Postgres', 'MySql', 'MariaDb', 'MsSql', 'MongoDb'];
@@ -106,10 +107,44 @@ test('strict SQL widths account for nvarchar byte lengths, envelope capacity and
   assert.deepEqual(sqlSchema(mysql, 'mysql').incompatibleColumns, ['event_type', 'created_at', 'event_json']);
 });
 
+test('portable SQL strict probes only read catalogs with an INSERT-only principal', async () => {
+  const columns = tables().audit.columns;
+  for (const ms of [false, true]) {
+    const sql = [];
+    const rows = Object.entries(columns).map(([colname, spec]) => ({
+      colname, is_generated_flag: 0, is_nullable_flag: Number(spec.endsWith('?')),
+      can_read: 0, can_write: 1, can_update: 0, txn: 1,
+      data_kind: ({ int: 'bigint', bool: ms ? 'bit' : 'tinyint', date: ms ? 'datetime2' : 'datetime',
+        text: ms ? 'nvarchar' : 'longtext' })[spec] || (ms ? 'nvarchar' : 'varchar'),
+      char_capacity: spec === 'text' ? -1 : (ms ? 2 : 1) * parseInt(spec.slice(3), 10),
+      date_scale: 3, char_set: 'utf8mb4'
+    }));
+    const inspect = () => auditHealth(async text => {
+      sql.push(text);
+      if (/sys.indexes|information_schema.STATISTICS/u.test(text)) return [
+        { name: 'pk', colname: 'event_id' }, { name: 'stream', colname: 'stream_id' },
+        { name: 'stream', colname: 'sequence_number' }
+      ];
+      return rows;
+    }, ms, 'dbo', 'audit_events', Object.keys(columns), true);
+    assert.equal((await inspect()).writeReady, true);
+    const col = name => rows.find(row => row.colname === name);
+    if (ms) col('event_type').data_kind = 'varchar';
+    else col('event_type').char_set = 'latin1';
+    col('actor_id').is_nullable_flag = 0;
+    col('subject_id').is_generated_flag = 1;
+    col('retention_until').date_scale = ms ? 2 : 0;
+    const result = await inspect();
+    assert.deepEqual(result.incompatibleColumns, ['event_type', 'actor_id', 'subject_id', 'retention_until']);
+    assert.equal(result.writeReady, false);
+    assert.ok(sql.every(text => /^SELECT .* FROM (?:sys\.|information_schema\.)/u.test(text)));
+  }
+});
+
 test('MongoDB strict readiness requires visible validators, checks nullable fields and fails closed on complex rules', async () => {
-  let lookups = 0, options = {};
+  let lookups = 0, writes = 0, options = {};
   const collection = {
-    insertOne() {}, deleteMany() {}, find() {}, collectionName: 'audit_events',
+    insertOne() { writes++; }, deleteMany() { writes++; }, find() {}, collectionName: 'audit_events',
     listIndexes: () => ({ toArray: async () => [{ name: '_id_' }, { unique: true, key: { stream_id: 1, sequence_number: 1 } }] }),
     db: {
       command: async () => ({ authInfo: { authenticatedUsers: [], authenticatedUserPrivileges: [] } }),
@@ -122,6 +157,7 @@ test('MongoDB strict readiness requires visible validators, checks nullable fiel
   };
   const strict = new api.MongoDbAuditTransport({ collection, strictSchema: true });
   assert.equal((await new api.MongoDbAuditTransport({ collection }).health()).ready, true);
+  assert.equal((await new api.MongoDbAuditTransport({ collection, strictSchema: false }).health()).ready, true);
   assert.equal(lookups, 0);
   assert.equal((await strict.health()).writeReady, true);
   options = { validator: { $jsonSchema: { properties: {
@@ -132,12 +168,17 @@ test('MongoDB strict readiness requires visible validators, checks nullable fiel
   assert.equal(health.writeReady, false);
   assert.deepEqual(health.incompatibleColumns, ['event_type', 'actor_id']);
   assert.deepEqual(mongoSchema({ ...options, validationAction: 'warn' }).incompatibleColumns, []);
-  for (options of [null, { validator: { $expr: 'private_expression' } }]) {
+  options.validationAction = 'warn';
+  assert.equal((await strict.health()).writeReady, true);
+  for (options of [null, { validator: { $expr: 'private_expression' } },
+    { validator: { $jsonSchema: { required: ['event_id', 'private_required'] } } }]) {
     const result = await strict.health();
     assert.equal(result.schemaChecked, false);
     assert.equal(result.ready, false);
     assert.equal(result.writeReady, false);
     assert.equal(result.readReady, false);
-    assert.doesNotMatch(JSON.stringify(result), /private_expression|missing grant/);
+    assert.deepEqual(result.incompatibleColumns, []);
+    assert.doesNotMatch(JSON.stringify(result), /private_expression|private_required|missing grant/);
   }
+  assert.equal(writes, 0);
 });

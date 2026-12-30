@@ -45,7 +45,12 @@ export function observeFailure(code, count = 1) {
 }
 
 export async function closeAudit() {
-  try { await logger.close(); } finally { await closeStore(); }
+  try { await logger.close(); }
+  catch (error) {
+    try { await closeStore(); } catch { /* Preserve the logger failure. */ }
+    throw error;
+  }
+  await closeStore();
 }
 ```
 

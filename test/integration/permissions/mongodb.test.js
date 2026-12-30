@@ -9,6 +9,8 @@ const {createOutbox} = require('../../../src/portable/outbox');
 const {MongoDbAuditTransport} = require('../../../src/transports/mongodb');
 const {createAuditLogger} = require('../../../src/logger');
 const {verifyEvent} = require('../../../src/integrity');
+const {checkMongoDbReadiness} = require('auditweaver');
+const {checkSchema} = require('../installed-readiness.cjs');
 
 const selected = process.env.AUDIT_INTEGRATION_DATABASES?.split(',') || ['mongodb'];
 const enabled = process.env.AUDIT_INTEGRATION === '1' && process.env.AUDIT_PERMISSIONS === '1' && selected.includes('mongodb');
@@ -83,6 +85,39 @@ test('MongoDB: authenticated replica set with six scoped roles', {skip:!enabled,
       assert.equal((await store('delivery').readiness()).workerReady,false);
       await owner.initialize('outbox');
       assert.equal((await store('producer').readiness()).captureReady,true);
+    });
+
+    await t.test('strict writer checks require listCollections while legacy readiness needs only listIndexes',async()=>{
+      // Compare with a separate metadata principal. Keep all runtime grants unchanged.
+      const password=randomBytes(24).toString('hex');
+      try {
+        await db.command({createRole:'catalog',privileges:[
+          {resource:{db:databaseName,collection:''},actions:['listCollections']}],roles:[]});
+        await db.command({createUser:'schema_probe',pwd:password,mechanisms:['SCRAM-SHA-256'],
+          roles:[{role:'writer',db:databaseName},{role:'catalog',db:databaseName}]});
+        await connect('schema_probe',password,databaseName);
+      } catch { throw new Error('Isolated MongoDB catalog probe provisioning failed'); }
+      await assert.rejects(clients.writer.db(databaseName).listCollections({name:audit},{nameOnly:false}).toArray(),denied);
+      for(const role of ['writer','schema_probe']){
+        const visible=role==='schema_probe';
+        const normal=await transport(role).health();
+        assert.equal(normal.ready,true);
+        assert.equal(normal.writeReady,true);
+        assert.equal(Object.hasOwn(normal,'schemaChecked'),false);
+        const strict=await new MongoDbAuditTransport({collection:get(role,audit),strictSchema:true}).health();
+        assert.equal(strict.ready,visible);
+        assert.equal(strict.writable,true);
+        for(const health of [strict,await checkMongoDbReadiness({...options(role),strictSchema:true})]){
+          assert.equal(health.schemaChecked,visible);
+          assert.deepEqual(health.incompatibleColumns,[]);
+          assert.equal(health.readReady,false);
+          assert.equal(health.writeReady,visible);
+        }
+        const projected=checkSchema(strict);
+        assert.equal(projected.schemaChecked,visible);
+        assert.equal(projected.incompatibleColumnCount,0);
+      }
+      assert.equal(await get('root',audit).countDocuments(),0);
     });
 
     await t.test('writer and auditor use different grants, bounded retention rechecks hold eligibility',async()=>{

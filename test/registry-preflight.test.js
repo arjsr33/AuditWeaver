@@ -151,3 +151,69 @@ test('restart checks delayed and leased pending work, then rechecks an expired l
     assert.equal(pending.attempts, 1);
   } finally { await worker.close(); }
 });
+
+test('a missing registry cannot mask unsupported envelope and actor shapes', () => {
+  const row = source(registry);
+  const guard = registryGuard(strict);
+  const configured = registryGuard({ ...strict, eventRegistry: registry });
+  const recode = patch => {
+    const intent_json = canonicalStringify({ ...JSON.parse(row.intent_json), ...patch });
+    return { ...row, intent_json, content_hash: envelopeHash(3, intent_json) };
+  };
+  for (const patch of [{ extra: true }, { actor: { type: 'unsupported', id: id() } },
+    { actor: { type: 'job', id: id(), extra: true } }, { actor: { type: 'anonymous', id: id() } },
+    { actor: { type: 'user' } }, { actor: null }, { actor: [] }]) {
+    const invalid = recode(patch);
+    assert.equal(guard.conflict(invalid), undefined);
+    assert.equal(configured.conflict(recode({ ...patch, definitionHash: 'a'.repeat(64) })), undefined);
+    assert.throws(() => readStored(invalid, row.transaction_id, registry), { code: 'AUDIT_OUTBOX_STORED_CONTENT_INVALID' });
+  }
+  for (const type of ['user','service','system','job']) {
+    assert.equal(guard.conflict(recode({ actor: { type, id: id() } })), mismatch);
+  }
+  const anonymous = createOutboxEventRegistry([{ ...definition, allowAnonymous: true }]);
+  const valid = recode({ actor: { type: 'anonymous' }, definitionHash: JSON.parse(source(anonymous).intent_json).definitionHash });
+  assert.equal(guard.conflict(valid), mismatch);
+  assert.doesNotThrow(() => readStored(valid, row.transaction_id, anonymous));
+});
+
+test('portable registry accounting advances past stale hints with a separate bounded scan ceiling', async () => {
+  const { workerForStore } = require('../src/portable/worker');
+  const { randomBytes } = require('node:crypto');
+  const active = source(registry);
+  const stale = Array.from({ length: 256 }, (_, i) => ({ delivery_id: id(), status: i % 2 ? 'succeeded' : 'quarantined' }));
+  let rows, visits;
+  const tx = {
+    find(entity, where, opts) {
+      if (entity === 'queue') {
+        if (opts.order[0] === '-capture_order') return [rows.at(-1)];
+        const offset = opts.after?.[0] ?? 0;
+        const page = rows.slice(offset, offset + opts.limit);
+        visits += page.length;
+        if (visits > 300) throw new Error('scan did not stop');
+        return page;
+      }
+      if (entity === 'outbox') return where.delivery_id.includes(active.delivery_id) ? [active] : [];
+      if (entity === 'progress') return stale.filter(r => where.delivery_id.includes(r.delivery_id));
+      return [];
+    }
+  };
+  const probe = async (sequence, eventRegistry) => {
+    rows = sequence.map(({ delivery_id }, i) => ({ delivery_id, capture_order: i + 1 }));
+    visits = 0;
+    const worker = workerForStore('mysql', { ...strict, eventRegistry, registryScanLimit: 1, integrityKey: randomBytes(32),
+      keyId: 'v1', streamId: id(), serviceName: 'tests', retentionDays: 1, retentionPolicyVersion: 'v1' }, {
+      readiness: async () => ready, transaction: work => work(tx)
+    });
+    try { return await worker.health(); } finally { await worker.close(); }
+  };
+  const pair = stale.slice(0,2);
+  assert.deepEqual(await probe([...pair, active]), { ...ready, ready: false, registryReady: false,
+    registryStatus: 'incompatible', registryChecked: 1, code: mismatch });
+  assert.deepEqual(await probe([active, ...pair], registry), { ...ready, registryReady: true,
+    registryStatus: 'compatible', registryChecked: 1 });
+  assert.equal((await probe(pair)).registryChecked, 0);
+  assert.deepEqual(await probe([...stale, active]), { ...ready, ready: false, registryReady: false,
+    registryStatus: 'incomplete', registryChecked: 0, code: 'AUDIT_WORKER_REGISTRY_INCOMPLETE' });
+  assert.ok(visits <= 132);
+});

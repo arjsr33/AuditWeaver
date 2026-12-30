@@ -58,5 +58,9 @@ async function check({ engineName, options, host, store }) {
 for (const engine of ['postgres', ...engines]) {
   test(engine + ': pinned resource type and retention basis on queued and provisional signatures', {
     skip: process.env.AUDIT_INTEGRATION !== '1' || !selected.includes(engine), timeout: 90000
-  }, () => engine === 'postgres' ? postgres(check) : fixture(engine, check));
+  }, async () => {
+    const run = work => engine === 'postgres' ? postgres(work) : fixture(engine,work);
+    await run(check);
+    await run(({engineName,options})=>require('./retention-boundaries').boundaries(api,engineName,options));
+  });
 }

@@ -104,7 +104,8 @@ async function demonstration() {
   const pool = new Pool({ connectionString: process.env.AUDIT_EXAMPLE_DATABASE_URL, max: 4, connectionTimeoutMillis: 5000,
     statement_timeout: 10000, query_timeout: 15000 });
   const schemaName = `selected_demo_${randomBytes(8).toString('hex')}`;
-  const key = randomBytes(32); let logger;
+  const key = randomBytes(32);
+  let logger, failure;
   try {
     await pool.query(`CREATE SCHEMA "${schemaName}"`);
     await pool.query(`CREATE TABLE "${schemaName}".accounts (id UUID PRIMARY KEY, tenant_id UUID NOT NULL, display_label TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('active','inactive')), row_version INTEGER NOT NULL DEFAULT 1, api_key TEXT NOT NULL)`);
@@ -125,14 +126,22 @@ async function demonstration() {
     const events = await storage.query();
     console.log(JSON.stringify({ businessOutcome: result.businessOutcome, changedFields: result.changedFields, auditEvents: events.length,
       signaturesValid: events.every((event) => verifyEvent(event, key)) }));
-  } finally {
-    if (logger) await logger.close();
-    try { await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`); } finally { await pool.end(); }
+  } catch (error) {
+    failure = { error };
   }
+  // Attempt every cleanup in order. Keep the first rejection, even null or undefined.
+  for (const cleanup of [
+    () => logger?.close(),
+    () => pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`),
+    () => pool.end()
+  ]) {
+    try { await cleanup(); } catch (error) { failure ??= { error }; }
+  }
+  if (failure) throw failure.error;
 }
 
 module.exports = { updateWithSelectedAudit };
 if (require.main === module) demonstration().catch((error) => {
-  console.error(JSON.stringify({ code: typeof error.code === 'string' && error.code.startsWith('AUDIT_') ? error.code : 'AUDIT_EXAMPLE_FAILED',
-    businessOutcome: error.businessOutcome ?? 'unknown' })); process.exitCode = 1;
+  console.error(JSON.stringify({ code: typeof error?.code === 'string' && error.code.startsWith('AUDIT_') ? error.code : 'AUDIT_EXAMPLE_FAILED',
+    businessOutcome: error?.businessOutcome ?? 'unknown' })); process.exitCode = 1;
 });

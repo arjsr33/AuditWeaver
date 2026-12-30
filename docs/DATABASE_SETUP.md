@@ -173,6 +173,7 @@ import { transport, closeStore } from './audit-store.mjs';
 
 const key = Buffer.from(process.env.AUDIT_INTEGRITY_KEY, 'base64');
 const logger = createAuditLogger({ transport, integrityKey: key, serviceName: 'store-check' });
+let failure;
 try {
   const health = await transport.health();
   assert.equal(health.ready, true, 'Check migrations, indexes, connection and role permissions');
@@ -180,10 +181,15 @@ try {
   const [read] = await logger.query({ streamId: logger.streamId, limit: 1 });
   assert.equal(read.eventId, written.eventId);
   assert.equal(verifyEvent(read, key), true);
-  console.log('Storage round trip passed');
-} finally {
-  try { await logger.close(); } finally { await closeStore(); }
+} catch (error) {
+  failure = { error };
 }
+// Close both resources and preserve the first failure, including an append error.
+for (const close of [() => logger.close(), closeStore]) {
+  try { await close(); } catch (error) { failure ??= { error }; }
+}
+if (failure) throw failure.error;
+console.log('Storage round trip passed');
 ```
 
 If you need a disposable test key, this POSIX shell command sets it for the current terminal without printing it. Run the command before `node check-store.mjs`. Use your deployment's provisioned key for retained data.

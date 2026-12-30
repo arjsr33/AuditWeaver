@@ -96,6 +96,15 @@ function timestamp(value) {
   return dateValue(value).toISOString();
 }
 
+// Known at admission, including when the result and resource ID are deferred.
+function assertOccurrenceRetention(def, occurredAt) {
+  if (def.retention.startsAt !== 'occurredAt') return;
+  const { retainUntil } = occurrenceRetention(def, occurredAt);
+  const end = new Date(retainUntil);
+  requireFact(Number.isFinite(end.getTime()) && end.getUTCFullYear() >= 1000 && end.getUTCFullYear() <= 9999, 'retention end');
+  dateValue(retainUntil);
+}
+
 function registeredFields(input, registry, uuid) {
   const def = definitionFor(registry, input);
   requireFact(input.kind === def.kind && def.results.includes(input.result), 'operation result');
@@ -103,11 +112,7 @@ function registeredFields(input, registry, uuid) {
   const allowMissingResource = def.resourceOptionalOnFailure === true && input.result !== 'success';
   requireFact(def.resourceType ? (hasResource || allowMissingResource) : !hasResource, 'resource reference');
   requireFact(Boolean(def.subjectType) === Object.hasOwn(input,'subjectId'), 'subject reference');
-  if (def.retention.startsAt === 'occurredAt') {
-    // Fail before the business callback for a date outside the envelope range.
-    const { retainUntil } = occurrenceRetention(def, input.occurredAt);
-    requireFact(dateValue(retainUntil).getUTCFullYear() <= 9999, 'retention end');
-  }
+  assertOccurrenceRetention(def, input.occurredAt);
   const fields = { eventType: def.eventType, definitionVersion: def.version };
   for (const name of ['subjectId','requestId']) if (Object.hasOwn(input,name)) fields[name] = uuid(input[name]);
   if (Object.hasOwn(input,'reasonCode')) {
@@ -159,4 +164,4 @@ function eventFacts(actor, intent, registry) {
   };
 }
 
-module.exports = { code, occurrenceRetention, resolveOutboxEventDefinition, createOutboxEventRegistry, assertRegistry, selectors, definitionFor, registeredFields, eventFacts, kinds, results };
+module.exports = { code, assertOccurrenceRetention, occurrenceRetention, resolveOutboxEventDefinition, createOutboxEventRegistry, assertRegistry, selectors, definitionFor, registeredFields, eventFacts, kinds, results };

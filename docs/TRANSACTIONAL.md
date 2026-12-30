@@ -99,6 +99,10 @@ Use [`resolveOutboxEventDefinition`](DELIVERY_CHECKS.md) to resolve the resource
 
 ### Ownership and failure handling
 
+On all five engines, `transaction`, `transactionAfter`, `reconcile` and `reconcileAfter` validate occurrence-based retention before acquiring a connection. Both the UTC occurrence and the resulting deadline must be representable within years 1000–9999. An invalid deadline throws a `TypeError` before business work. Only the outcome-dependent fields can wait for the result.
+
+Keep irreversible effects outside the callback. Database rollback cannot retract an email, HTTP call or published message. Persist a separate transactional dispatch intent if the application must send one, and reconcile an uncertain commit before retrying.
+
 `transaction` still reserves its mandatory intent before application SQL. `transactionAfter` validates the selector and identity first, serializes competing attempts by transaction ID and finalizes the primary before commit. Defer only `result`, `resourceId`, `reasonCode` and `consumerRequest`. Replaying the same descriptor returns already-committed receipts without rerunning the callback or reconstructing the previous application return value. Reconcile using `reconcileAfter(descriptor)`. The host binds the descriptor to the same business operation. Neither SQL parameters nor alternate intended business changes are fingerprinted. Keep external effects outside the callback.
 
 For an existing PostgreSQL transaction manager, get its pinned client after `BEGIN`. Execute business SQL and then one of these calls before letting the manager commit.

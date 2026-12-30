@@ -24,6 +24,23 @@ async function provision(work, label) {
   try { return await work(); } catch { throw new Error(`${label} isolated privilege provisioning failed`); }
 }
 
+async function strictWriter(writer, reader, strict, alter) {
+  // DDL runs on the provisioning account. The health calls have INSERT only.
+  for (const [i, width] of [200, 2, 200].entries()) {
+    if (i > 0) await alter(width);
+    const normal = await writer.health();
+    assert.equal(normal.writeReady, true);
+    assert.equal(Object.hasOwn(normal, 'schemaChecked'), false);
+    const result = await strict.health();
+    assert.equal(result.readReady, false);
+    assert.equal(result.writable, true);
+    assert.equal(result.schemaChecked, true);
+    assert.equal(result.writeReady, width === 200);
+    assert.deepEqual(result.incompatibleColumns, width === 200 ? [] : ['event_type']);
+    assert.deepEqual(await reader.query(), [], 'Probing with an INSERT-only role must leave no rows');
+  }
+}
+
 async function tenantBoundary({ writer, reader, reapply, tamperTenant }) {
   const key = randomBytes(32);
   const context = createAuditContext();
@@ -135,6 +152,12 @@ for (const [name, Transport, build, driver] of [
         sessions.push(module.createPool({ ...base, database, user: user.name, password: user.password }));
       }
       const [writer, reader, maintenance] = sessions.map((pool) => transport(pool));
+      if (mysqlSsl) {
+        const [cipher] = await sessions[0].query("SHOW SESSION STATUS LIKE 'Ssl_cipher'");
+        assert.ok(cipher[0]?.Value, 'Expected a verified MySQL writer TLS session');
+      }
+      await strictWriter(writer, reader, new Transport({ pool: sessions[0], strictSchema: true }), width =>
+        schema.query('ALTER TABLE audit_events MODIFY event_type VARCHAR(' + width + ') NOT NULL'));
       const events = await tenantBoundary({ writer, reader, reapply: () => schema.query(build(table)),
         tamperTenant: (eventId, tenantId) => execute(schema, `UPDATE \`${table}\` SET tenant_id = ? WHERE event_id = ?`, [tenantId, eventId]) });
       await assert.rejects(writer.query(), mysqlDenied);
@@ -192,6 +215,12 @@ test('mssql: authenticated SQL logins, idempotent schema, least privileges and t
       sessions.push(await new sql.ConnectionPool({ ...base, database, user: user.name, password: user.password }).connect());
     }
     const [writer, reader, maintenance] = sessions.map((pool) => transport(pool));
+    await strictWriter(writer, reader, new MsSqlAuditTransport({ pool: sessions[0], sql, strictSchema: true }), async width => {
+      if (width === 2) await schema.request().batch('DROP INDEX idx_event_type ON dbo.audit_events');
+      await schema.request().batch('ALTER TABLE dbo.audit_events ALTER COLUMN event_type NVARCHAR(' + width +
+        ') COLLATE Latin1_General_100_BIN2 NOT NULL');
+      if (width === 200) await schema.request().batch('CREATE INDEX idx_event_type ON dbo.audit_events (event_type, created_at)');
+    });
     const events = await tenantBoundary({ writer, reader, reapply: () => schema.request().query(buildMsSqlSchema()),
       tamperTenant: (eventId, tenantId) => schema.request().input('tenant', sql.NVarChar(255), tenantId).input('event', sql.NVarChar(255), eventId)
         .query('UPDATE dbo.audit_events SET tenant_id = @tenant WHERE event_id = @event') });

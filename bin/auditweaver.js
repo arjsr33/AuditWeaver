@@ -3,6 +3,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { types } = require('node:util');
 const api = require('../src');
 const pkg = require('../package.json');
 
@@ -59,6 +60,33 @@ function readBounded(file,maxBytes) {
     return buffer.toString('utf8',0,size);
   } finally {fs.closeSync(fd);}
 }
+// Read only data properties. Never copy a probe object, accessor, arbitrary error code or column list.
+function schemaReport(health) {
+  if (!health || typeof health !== 'object' || types.isProxy(health)) throw new Error('Invalid schema probe result');
+  const read = name => Object.getOwnPropertyDescriptor(health, name)?.value;
+  const ready = read('ready');
+  if (typeof ready !== 'boolean') throw new Error('Invalid schema probe result');
+  const report = { ready };
+  for (const flag of ['schemaReadable', 'reachable', 'tablePresent', 'readable', 'writable', 'identityKeys',
+    'readReady', 'writeReady', 'captureReady', 'workerReady', 'snapshotReady', 'schemaChecked', 'registryReady']) {
+    const value = read(flag);
+    if (typeof value === 'boolean') report[flag] = value;
+  }
+  for (const kind of ['missing', 'incompatible']) {
+    const columns = read(kind + 'Columns');
+    if (!types.isProxy(columns) && Array.isArray(columns)) report[kind + 'ColumnCount'] = columns.length;
+  }
+  const status = read('registryStatus');
+  if (['compatible', 'incompatible', 'incomplete', 'unchecked'].includes(status)) report.registryStatus = status;
+  const checked = read('registryChecked');
+  if (Number.isSafeInteger(checked) && checked >= 0 && checked <= 1000000) report.registryChecked = checked;
+  const code = read('code');
+  if (['AUDIT_WORKER_REGISTRY_MISMATCH', 'AUDIT_WORKER_REGISTRY_INCOMPLETE', 'AUDIT_WORKER_POLICY_NOT_READY'].includes(code)) {
+    report.code = code;
+  }
+  return report;
+}
+
 async function run(args) {
   const [command, engine] = args;
   if (command === 'schema' && ['migrate-outbox', 'migrate-lifecycle'].includes(engine)) {
@@ -67,14 +95,7 @@ async function run(args) {
   if (command === 'schema' && engine === 'check' && args.length === 3 && path.extname(args[2]) === '.cjs') {
     const probe = require(path.resolve(args[2]));
     if (typeof probe !== 'function') throw new Error('Invalid probe');
-    const health = await probe();
-    if (!health || typeof health.ready !== 'boolean') throw new Error('Invalid schema probe result');
-    // Only known diagnostic flags may reach stdout, even for a misconfigured host probe.
-    const report = { ready: health.ready };
-    for (const flag of ['schemaReadable', 'reachable', 'tablePresent', 'readable', 'writable', 'identityKeys', 'readReady', 'writeReady', 'captureReady', 'workerReady']) {
-      if (typeof health[flag] === 'boolean') report[flag] = health[flag];
-    }
-    if (Array.isArray(health.missingColumns)) report.missingColumnCount = health.missingColumns.length;
+    const report = schemaReport(await probe());
     if (!report.ready) process.exitCode = 1;
     return report;
   }
@@ -138,6 +159,6 @@ module.exports = function auditOptions(transport, integrityKey) {
 run(process.argv.slice(2)).then(result => {
   console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
 }, error => {
-  console.error(error?.code === 'EEXIST' ? 'Configuration already exists. No file was replaced.' : 'Command failed. Usage: ' + usage);
+  console.error(process.argv[2] === 'init' && error?.code === 'EEXIST' ? 'Configuration already exists. No file was replaced.' : 'Command failed. Usage: ' + usage);
   process.exitCode = 1;
 });

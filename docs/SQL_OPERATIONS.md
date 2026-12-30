@@ -49,6 +49,10 @@ On SQL Server the worker requires `READ_COMMITTED_SNAPSHOT OFF` and the generate
 
 SQL outbox and policy DDL builders also accept `tableName` in place of `outboxTableName` or `policyTableName` respectively. Use exactly one spelling if overriding defaults. Worker schemas have multiple names and retain their distinct options.
 
+Use the [role checks](DELIVERY_CHECKS.md) with `strictSchema: true`. A producer can still capture while a narrowed audit column blocks delivery. Check SQL Server snapshot access with `readReady && snapshotReady` under the verifier login. For delivery, require storage `workerReady` and check the configured worker separately for the stream and pending definitions. Keep that scan off liveness endpoints.
+
+For SQL Server configure UTC driver dates. Some driver versions validate DateTime2 parameters using the host's local year. On 31 December 9999 UTC, AuditWeaver binds the UTC ISO timestamp to millisecond precision as a parameter for conversion to DATETIME2(3), avoiding a local rollover into year 10000. Other days retain native date parameters.
+
 ## Runtime privileges
 
 The following grants use default names. Each identity also needs permission to connect to its database and resolve the selected namespace. Grant application DML separately. Avoid inherited administrator roles. `S`, `I`, `U` and `D` mean `SELECT`, `INSERT`, `UPDATE` and `DELETE`.

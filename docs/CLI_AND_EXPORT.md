@@ -11,7 +11,9 @@ Run `node bin/auditweaver.js --help` from the source checkout. An installed pack
 | `schema postgres` | Prints PostgreSQL DDL for migration review. The other SQL targets are `mysql`, `mariadb` and `mssql`. MongoDB uses its transport's explicit initialization method. |
 | `schema mysql-outbox` | For `mysql`, `mariadb` and `mssql`, append `-outbox`, `-worker`, `-policy` or `-lifecycle` to print the corresponding DDL. Review and apply [batches](SQL_OPERATIONS.md) separately. No connection is opened. For MongoDB use explicit [initialization](MONGODB_OPERATIONS.md). |
 | `coverage` | Lists the exact Prisma and MongoDB operations, read options, transaction behavior, bypasses and known blind spots. Inspect a running application’s coverage registry for observed route/model counts. |
-| `schema check ./probe.cjs` | Runs a trusted module exporting an async function that returns the selected transport’s `health()` result. Outputs readiness, recognized boolean flags and missing-column count. An incompatible schema exits with status 1. |
+| `schema check ./probe.cjs` | Runs a trusted async CommonJS probe. Return an explicit role-specific `ready` boolean. Only `true` succeeds. See [tested examples](DELIVERY_CHECKS.md). |
+
+A role probe can include `snapshotReady`, `schemaChecked`, `registryReady` and the other storage flags. The CLI emits `missingColumnCount` and `incompatibleColumnCount` from arrays, omitting the names. Registry diagnostics include an optional `registryStatus` (compatible, incompatible, incomplete or unchecked), `registryChecked` (0–1,000,000) and only the mismatch, incomplete or policy-not-ready code listed in [delivery checks](DELIVERY_CHECKS.md). Missing fields mean no assertion. Never print credentials, errors or selectors in a probe. The CLI filters the return value and cannot control side effects of a trusted module.
 
 A host with an authenticated session can provide one authorized export function. Configure the verification key resolver privately. Keep the privileged logger out of request handlers. Obtain each expected checkpoint from independently protected storage.
 

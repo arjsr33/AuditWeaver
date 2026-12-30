@@ -8,7 +8,7 @@ const { addStorageMetadata } = require('./metadata');
 const COLUMNS = ['event_id', 'stream_id', 'sequence_number', 'event_type', 'classification', 'service_name',
   'actor_id', 'subject_id', 'tenant_id', 'created_at', 'retention_until', 'legal_hold', 'event_json'];
 
-const { namespace, qualify, timeouts, deleteLimit, mysqlCheckout, mysqlResult, msRequest, msQuery, withPoolGuard } = require('../portable/sql-driver');
+const { namespace, qualify, timeouts, deleteLimit, mysqlCheckout, mysqlResult, msInput, msRequest, msQuery, withPoolGuard } = require('../portable/sql-driver');
 const { auditHealth } = require('../portable/sql-metadata');
 const widths = {event_id:255,stream_id:100,event_type:200,classification:50,service_name:120,actor_id:255,subject_id:255,tenant_id:255};
 
@@ -97,7 +97,7 @@ class MsSqlAuditTransport {
 
   _request(values) {
     const request = msRequest(this.pool,this.limits);
-    values.forEach(({ value, type }, index) => request.input(`p${index}`, type, value));
+    values.forEach(({ value, type }, index) => msInput(request, this.sql, `p${index}`, type, value));
     return {query:statement=>withPoolGuard(this.pool,()=>msQuery(request,statement,this.limits))};
   }
 
