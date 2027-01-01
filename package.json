@@ -130,6 +130,16 @@
         "types": "./types/testing.d.ts",
         "default": "./src/testing.js"
       }
+    },
+    "./http": {
+      "import": {
+        "types": "./types/http.d.mts",
+        "default": "./src/http.mjs"
+      },
+      "require": {
+        "types": "./types/http.d.ts",
+        "default": "./src/http.js"
+      }
     }
   },
   "engines": {

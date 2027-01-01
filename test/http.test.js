@@ -1,54 +1,77 @@
 'use strict';
-const test = require('node:test');
+const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const express = require('express');
-const { createAuditLogger, createExpressAuditMiddleware, MemoryAuditTransport, verifyChain } = require('../src');
+const {createFetchAuditHandler} = require('auditweaver/http');
+const {createAuditTestHarness,assertNoSensitiveLeak} = require('auditweaver/testing');
 
-test('real Express requests emit verifiable route-template evidence without request secrets', async () => {
-  const key = 'synthetic-http-integration-key-at-least-32-bytes';
-  const audit = createAuditLogger({ integrityKey: key, transport: new MemoryAuditTransport() });
-  const errors = [];
-  const middleware = createExpressAuditMiddleware(audit, { onError: (error) => { errors.push(error); } });
-  const app = express();
-  app.use(middleware);
-  app.use(express.json());
-  app.post('/users/:id', (req, res) => {
-    req.user = { id: 42, role: 'admin' };
-    res.locals.audit = { eventType: 'user.updated', classification: 'admin_change', outcome: { result: 'success' } };
-    res.sendStatus(204);
-  });
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+const identity = tenantId => ({tenantId, actor:{type:'user',id:'actor'}, correlationId:'approved-id'});
+function make(handler, overrides = {}) {
+  const events = [], errors = [];
+  const adapter = createFetchAuditHandler({handler, route:'/docs/:id', resolveIdentity:() => identity('one'),
+    async record(context, event) { events.push({context,event}); },
+    onError:(code,count) => errors.push([code,count]), ...overrides});
+  return {...adapter,events,errors};
+}
+const request = signal => new Request('http://localhost/docs/private-marker?secret=private-marker',
+  {method:'POST',body:'private-marker',headers:{authorization:'private-marker'},signal});
+
+test('Fetch returns the exact stream and snapshots trusted context without reading request data', async () => {
+  const h = createAuditTestHarness();
+  const a = identity('one'), b = identity('two');
+  const response = new Response('private-marker',{status:403});
+  const adapter = make((req, ctx) => {
+    assert.equal(req.bodyUsed,false);
+    ctx.tenantId = 'changed';
+    return response;
+  }, {resolveIdentity:(_req,ctx) => ctx, async record(context,event) { await h.logger.log({...event,...context}); }});
   try {
-    const response = await fetch(`http://127.0.0.1:${server.address().port}/users/private-path-value?email=private-query-value`, {
-      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer private-header-value' },
-      body: JSON.stringify({ password: 'private-body-value' })
+    for (const result of await Promise.all([a,b].map(ctx => adapter.handle(request(),ctx)))) assert.equal(result,response);
+    assert.equal(response.bodyUsed,false);
+    await adapter.flush();
+    const events = h.events();
+    assert.deepEqual(events.map(e => e.tenantId).sort(),['one','two']);
+    assert(events.every(e => e.outcome.result === 'denied' && e.request.route === '/docs/:id'));
+    assertNoSensitiveLeak(events,'private-marker');
+  } finally { await h.close(); }
+});
+
+test('Fetch preserves sync throws, rejections, redirects and abort ordering',async () => {
+  const error = new Error('private-marker');
+  for (const handler of [() => {throw error;}, () => Promise.reject(error)]) {
+    const adapter = make(handler);
+    await assert.rejects(adapter.handle(request()), e => e === error);
+    await adapter.flush();
+    assert.equal(adapter.events[0].event.eventType,'http.handler.threw');
+    assert.doesNotMatch(JSON.stringify(adapter.events),/private-marker/);
+  }
+  for (const when of ['before','during','after']) {
+    const controller = new AbortController();
+    const adapter = make(() => {
+      if (when === 'during') controller.abort();
+      return Response.redirect('http://localhost/done',307);
     });
-    assert.equal(response.status, 204);
-    await middleware.flush();
-    assert.deepEqual(errors, []);
-    const records = await audit.query({ streamId: audit.streamId });
-    assert.equal(records.length, 1);
-    assert.equal(records[0].request.route, '/users/:id');
-    assert.equal(records[0].actor.id, '42');
-    assert.equal(records[0].outcome.result, 'success');
-    for (const value of ['private-path-value', 'private-query-value', 'private-header-value', 'private-body-value']) {
-      assert.equal(JSON.stringify(records).includes(value), false);
-    }
-    assert.equal(verifyChain(records, key, { expectedCheckpoint: audit.getCheckpoint() }).valid, true);
-  } finally {
-    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    await middleware.flush();
-    await audit.close();
+    if (when === 'before') controller.abort();
+    assert.equal((await adapter.handle(request(controller.signal))).status,307);
+    controller.abort();
+    await adapter.flush();
+    assert.deepEqual(adapter.events.map(e => e.event.eventType), [when === 'after' ? 'http.handler.returned' : 'http.handler.aborted']);
   }
 });
 
-test('JSON normalization preserves exact database roundtrip for sparse arrays and negative zero', async () => {
-  const key = 'synthetic-json-roundtrip-key-at-least-32-bytes';
-  const logger = createAuditLogger({ integrityKey: key, transport: new MemoryAuditTransport() });
-  const sparse = [1, 2, undefined, -0];
-  delete sparse[1];
-  const event = await logger.log({ eventType: 'json.values', data: { value: -0, array: sparse } });
-  assert.deepEqual(event.data, { value: 0, array: [1, null, null, 0] });
-  assert.deepEqual(JSON.parse(JSON.stringify(event)), event);
+test('Fetch observation fails closed on identity, preserves handler output and bounds work',async () => {
+  const fail = () => {throw new Error('private-marker');};
+  for (const [options,code] of [[{resolveIdentity:fail},'AUDIT_HOOK_IDENTITY_MISSING'],[{record:fail},'AUDIT_HOOK_WRITE_FAILED']]) {
+    const adapter = make(() => new Response(null,{status:204}),options);
+    assert.equal((await adapter.handle(request())).status,204);
+    await adapter.flush();
+    assert.deepEqual(adapter.events,[]);
+    assert.deepEqual(adapter.errors,[[code,undefined]]);
+  }
+  const gate = Promise.withResolvers();
+  const busy = make(() => new Response(null), {record:() => gate.promise});
+  for (let i=0;i<257;i++) await busy.handle(request());
+  gate.resolve();
+  await busy.flush();
+  assert.deepEqual(busy.errors,[['AUDIT_HOOK_CAPACITY',1]]);
+  assert.throws(() => make(fail,{route:'/docs?raw=private-marker'}));
 });

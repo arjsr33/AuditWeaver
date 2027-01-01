@@ -71,6 +71,22 @@ async function setup(engine, databaseName, admin, options, work, port, connectAt
   return work({ api, engineName, store, options, admin, databaseName, host, port, connectAt });
 }
 
+async function disposeSqlServer(admin, pool, databaseName, failure) {
+  // Only the random database created above. Drain relay connections
+  // that can still be closing on the server after pool.close().
+  const errors = [];
+  try { await pool.close(); } catch (error) { errors.push(error); }
+  try {
+    await admin.request().batch(`ALTER DATABASE [${databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+      DROP DATABASE [${databaseName}]`);
+  } catch (error) { errors.push(error); }
+  if (errors.length) {
+    const numbers = errors.map(error => error.number).filter(Number.isInteger);
+    if (failure) errors.unshift(failure);
+    throw new AggregateError(errors, 'SQL Server fixture disposal failed, SQL numbers ' + numbers.join(','));
+  }
+}
+
 async function fixture(engine, work, prepare = setup) {
   assert.ok(engines.includes(engine));
   const databaseName = 'aw_' + randomBytes(8).toString('hex');
@@ -120,19 +136,7 @@ async function fixture(engine, work, prepare = setup) {
         failure = error;
         throw error;
       } finally {
-        // Only the random database created above. Drain relay connections
-        // that can still be closing on the server after pool.close().
-        const errors = [];
-        try { await pool.close(); } catch (error) { errors.push(error); }
-        try {
-          await admin.request().batch(`ALTER DATABASE [${databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
-            DROP DATABASE [${databaseName}]`);
-        } catch (error) { errors.push(error); }
-        if (errors.length) {
-          const numbers = errors.map(error => error.number).filter(Number.isInteger);
-          if (failure) errors.unshift(failure);
-          throw new AggregateError(errors, 'SQL Server fixture disposal failed, SQL numbers ' + numbers.join(','));
-        }
+        await disposeSqlServer(admin, pool, databaseName, failure);
       }
     } finally { await admin.close(); }
   }

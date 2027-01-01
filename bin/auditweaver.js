@@ -138,7 +138,7 @@ async function run(args) {
       storageConnection: 'unchecked', adapterContract: api.ADAPTER_CONTRACT_VERSION };
   }
   if (command === 'coverage') return { scope: 'package declarations', storage: ['postgres','mysql','mariadb','mssql','mongodb','memory'],
-    frameworkHooks:['express: finish or aborted close','fastify: onResponse','nest: HTTP handler termination'],
+    frameworkHooks:['express: finish or aborted close','fastify: onResponse','nest: HTTP handler termination','node-fetch: handler return, exception or observed abort'],
     sourceHooks:{prisma:'6.19.3 selected model operations',mongodb:'7.10.0 selected collection methods'},
     sourceOperations: require('../src/instrumentation/coverage.json'),
     applicationObservation: 'unmeasured', gaps: ['alternate clients', 'external processes', 'unregistered routes'] };

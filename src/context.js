@@ -238,4 +238,4 @@ function runDetachedContext(context, input, callback) {
   return runner ? runner(input, callback) : context.run(input, callback);
 }
 
-module.exports = { createAuditContext, runDetachedContext };
+module.exports = { createAuditContext, runDetachedContext, normalizeContext };

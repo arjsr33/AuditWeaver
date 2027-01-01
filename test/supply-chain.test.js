@@ -29,6 +29,7 @@ test('only pinned action commits and reviewed locked archives qualify', () => {
   const lock = require('../package-lock.json');
   checkLock(lock, '.');
   checkLock(require('./integration/prisma/package-lock.json'), 'test/integration/prisma');
+  checkLock(require('./integration/http/package-lock.json'), 'test/integration/http');
   checkLock(require('./compatibility/package-lock.json'), 'test/compatibility');
   const entry = lock.packages['node_modules/marked'];
   for (const change of [{ link: true }, { integrity: 'missing' }, { hasInstallScript: true },

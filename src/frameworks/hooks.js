@@ -71,4 +71,4 @@ function createNestAuditInterceptor(options) {
     });
   }};
 }
-module.exports = {registerFastifyAudit, createNestAuditInterceptor};
+module.exports = {registerFastifyAudit, createNestAuditInterceptor, emitter};

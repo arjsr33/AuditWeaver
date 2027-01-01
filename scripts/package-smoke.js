@@ -35,7 +35,7 @@ try {
   assert.deepEqual(Object.keys(lock.packages).sort(), ['', 'node_modules/auditweaver'], 'Unexpected dependency in a core-only install');
   assert(!installed.dependencies || !Object.keys(installed.dependencies).length);
   for (const lifecycle of ['preinstall', 'install', 'postinstall', 'prepare']) assert(!installed.scripts?.[lifecycle]);
-  const paths = ['core','postgres','mysql','mariadb','mssql','mongodb','express','fastify','nest','prisma','testing'];
+  const paths = ['core','postgres','mysql','mariadb','mssql','mongodb','express','fastify','nest','prisma','testing','http'];
   assert.deepEqual(Object.keys(installed.exports).sort(), ['.', './package.json', ...paths.map(p => './' + p)].sort());
   const declarations = run(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';

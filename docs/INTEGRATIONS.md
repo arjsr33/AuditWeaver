@@ -7,6 +7,7 @@ For install commands, framework registration, client wiring and test expectation
 | Tested integration | What the application can record | Where coverage ends |
 | --- | --- | --- |
 | Express 5.3.0 | One response finish or premature close, route template, HTTP result and authenticated identity. | Install before the routes in scope. An earlier middleware can terminate a request before capture. |
+| Node Fetch, Next.js App Router 16.5.3 and Hono 5.0.7 on Node | One handler return, throw or observed abort with a trusted identity and fixed route. | No Edge, socket, streaming completion or commit guarantee. |
 | Fastify 5.12.8 | The `onResponse` hook emits the HTTP method, route template, status and result. | An abort before the hook can be absent. A recorded response does not confirm delivery to the client. |
 | NestJS 12.6.3, Express platform, RxJS 7.8.2 | The interceptor records handler completion, error or early unsubscribe. | A guard can reject before interception. Exception filters and the HTTP adapter can still change the status. Non-HTTP contexts pass through. |
 | Prisma Client 6.19.3 | Explicitly selected models and methods, including opted-in sensitive reads. | The extended client observes statements. Nested writes, raw SQL, bulk operations, alternate clients and the final transaction outcome require separate coverage. [Prisma matrix](PRISMA.md) |
@@ -81,3 +82,29 @@ For Prisma, call `client.$extends(createPrismaAuditExtension(emit, options))` an
 Create a process-local `createCoverageRegistry()`. Call `register({sourceId,resourceType,operations}, emit)` per approved resource and pass the returned recorder to the source instrumentation. Use the source ID, model/namespace and operation kinds the adapter emits. The report counts observed, acknowledged and rejected callbacks, including registered operations with zero observations.
 
 For Fastify/Nest, pass `coverage.registerRoutes({sourceId,routes:[{method:'GET',template:'/accounts/:id'}]}, record)` as the framework recorder. Express uses its own tenant-bound persistence path. Keep a host-owned inventory of its installed middleware and routes. Coverage reports contain only registered labels and counts, reset on restart, and cannot observe an alternate client or process. Compare them with the application’s route inventory, service boundaries and required events before rollout.
+
+## Node Fetch handlers
+
+Use `auditweaver/http` on Node 22, 24 or 26. The application authenticates each request and owns the logger. The resolver supplies the exact trusted context, including tenant, actor and correlation ID. Resolve it from authenticated state. Keep authorization in the handler. A missing identity reports `AUDIT_HOOK_IDENTITY_MISSING` and skips observation. Observation alone cannot protect an endpoint.
+
+```js
+import { createFetchAuditHandler } from 'auditweaver/http';
+
+const observer = createFetchAuditHandler({
+  route: '/documents/:id',
+  resolveIdentity: request => sessions.verifiedIdentity(request),
+  handler: readAuthorizedDocument,
+  record: (identity, event) => context.run(identity, () => bound.log(event)),
+  onError: (code, droppedCount) => metrics.count(code, droppedCount ?? 1)
+});
+
+// Next.js App Router route on Node
+export const runtime = 'nodejs';
+export const GET = observer.handle;
+// For Hono on Node, register the same handler once in the Hono app
+// app.get('/documents/:id', c => observer.handle(c.req.raw));
+```
+
+Here `context` comes from `createAuditContext()` and `bound` is `context.bind(logger)`. Register once per route. Use a fixed template without query strings. The adapter forwards handler arguments and the original response or error. A signal already aborted or observed before settlement wins once. A later abort or stream error cannot change a returned observation. It never reads headers, URLs or bodies for evidence. Supply a recorder that returns a native promise.
+
+At most 256 observations are in flight per adapter. Handle `AUDIT_HOOK_CAPACITY` with the coalesced drop count and `AUDIT_HOOK_WRITE_FAILED` separately. Stop accepting requests, await active handlers, then `await observer.flush()` before closing the logger. For short-lived invocations, await the flush before returning or use a host lifecycle that guarantees time for pending writes. Keep the recorder and error observer bounded. These hooks cannot substitute for transactional capture. Other runtimes and Fetch hosts remain unqualified.

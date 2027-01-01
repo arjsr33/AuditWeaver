@@ -23,6 +23,8 @@ jobs:
         run: node --expose-gc scripts/benchmark-scalability.js
       - name: Check published consumers against the packed candidate
         run: npm run test:compat
+      - name: Check packed Node Fetch and diagnostic recipes on Next.js and Hono
+        run: node test/integration/http/verify.js
       - run: npm audit --audit-level=high
       - run: npm pack --dry-run
   databases:

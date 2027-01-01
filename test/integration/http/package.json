@@ -1,0 +1,14 @@
+{
+  "private": true,
+  "name": "auditweaver-http-fixtures",
+  "version": "0.0.0",
+  "dependencies": {
+    "@hono/node-server": "2.2.0",
+    "hono": "5.0.7",
+    "next": "16.5.3",
+    "pino": "10.4.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "winston": "3.19.0"
+  }
+}
