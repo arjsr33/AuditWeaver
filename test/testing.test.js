@@ -35,3 +35,16 @@ test('failure injection faults the real stream and still cleans up', async () =>
   await assert.rejects(h.close(), /persistence/);
   assert.equal(h.logger.transport.records.length, 0);
 });
+
+test('assertEventRecorded validates the collection and skips incomplete candidates', () => {
+  const expected = {eventType:'document.approved',result:'success'};
+  for (const invalid of [null, undefined, {}, {find() { assert.fail('not an array'); }}]) {
+    assert.throws(() => assertEventRecorded(invalid, expected),
+      {name:'TypeError',message:'Expected an array of audit events'});
+  }
+  const partial = [null, undefined, {}, {eventType:expected.eventType}, {eventType:expected.eventType,outcome:null}];
+  assert.throws(() => assertEventRecorded(partial, expected),
+    {name:'Error',message:'Expected audit event was not recorded'});
+  const match = {eventType:expected.eventType, outcome:{result:'success'}};
+  assert.equal(assertEventRecorded([...partial, match], expected), match);
+});

@@ -35,7 +35,7 @@ function emitter(options) {
     task.then(() => pending.delete(task));
     return task;
   }
-  return { record, async flush() {
+  return { record, report, async flush() {
     while (pending.size) await Promise.all(pending);
     await capacity.flush();
   } };

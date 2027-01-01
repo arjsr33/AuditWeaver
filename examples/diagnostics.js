@@ -2,7 +2,7 @@
 // Pass either callback to the Express middleware's onFailure option. The
 // correlation ID is selected by the host, never copied from the request.
 function diagnosticReporter(write, approvedId) {
-  if (typeof write !== 'function' || !/^[a-zA-Z0-9_-]{1,64}$/u.test(approvedId) || typeof approvedId !== 'string') {
+  if (typeof write !== 'function' || typeof approvedId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/u.test(approvedId)) {
     throw new TypeError('Supply a diagnostic sink and approved correlation ID');
   }
   let busy = false;

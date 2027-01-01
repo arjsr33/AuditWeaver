@@ -1,5 +1,6 @@
 'use strict';
 const {emitter} = require('./frameworks/hooks');
+const {capacityReporter} = require('./frameworks/capacity');
 const {normalizeContext} = require('./context');
 const {optionsFor} = require('./options');
 
@@ -11,28 +12,34 @@ function createFetchAuditHandler(options) {
       ![handler, resolveIdentity, record, onError].every(fn => typeof fn === 'function')) {
     throw new TypeError('Expected a route template, handler, identity resolver, recorder and error observer');
   }
-  const sink = emitter({onError, record(identity, event) {
-    if (!identity) return Promise.resolve().then(() => onError('AUDIT_HOOK_IDENTITY_MISSING'));
-    return record(identity, event);
-  }});
+  const sink = emitter({record, onError});
+  // One in-flight notice and one count. No request data or recorder slot
+  // is retained while a missing-identity observer is slow.
+  const missing = capacityReporter(count =>
+    sink.report('AUDIT_HOOK_IDENTITY_MISSING', count > 1 ? count : undefined));
   async function handle(request, ...args) {
     // The host authenticates. Snapshot the identity before handler mutations
     // and never retain the request or a response body in the recording queue.
     let identity;
     try { identity = normalizeContext(await resolveIdentity(request, ...args)); }
     catch { /* A failed observer cannot authorize a request or alter its response. */ }
-    const method = methods.has(request.method) ? request.method : 'OTHER';
-    const template = {method, route};
+    const method = request?.method;
+    const template = {method:methods.has(method) ? method : 'OTHER', route};
     let emitted = false;
     function observe(eventType, outcome) {
       if (emitted) return;
       emitted = true;
+      if (!identity) return missing.record();
       void sink.record(identity, {eventType, request:template, outcome});
     }
     const abort = () => observe('http.handler.aborted', {result:'unknown'});
-    const signal = request.signal;
-    if (signal.aborted) abort();
-    else signal.addEventListener('abort', abort, {once:true});
+    const signal = request?.signal;
+    let listening = false;
+    if (signal?.aborted) abort();
+    else if (typeof signal?.addEventListener === 'function' && typeof signal.removeEventListener === 'function') {
+      signal.addEventListener('abort', abort, {once:true});
+      listening = true;
+    }
     try {
       const response = await handler.call(this, request, ...args);
       const status = response?.status;
@@ -47,9 +54,14 @@ function createFetchAuditHandler(options) {
     } catch (error) {
       observe('http.handler.threw', {result:'error'});
       throw error;
-    } finally { signal.removeEventListener('abort', abort); }
+    } finally {
+      if (listening) signal.removeEventListener('abort', abort);
+    }
   }
-  return Object.freeze({handle, flush:sink.flush});
+  async function flush() {
+    await Promise.all([sink.flush(), missing.flush()]);
+  }
+  return Object.freeze({handle, flush});
 }
 
 module.exports = {createFetchAuditHandler};

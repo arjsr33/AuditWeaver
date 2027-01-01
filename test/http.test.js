@@ -75,3 +75,63 @@ test('Fetch observation fails closed on identity, preserves handler output and b
   assert.deepEqual(busy.errors,[['AUDIT_HOOK_CAPACITY',1]]);
   assert.throws(() => make(fail,{route:'/docs?raw=private-marker'}));
 });
+
+test('slow missing-identity reports coalesce without taking authenticated record slots', async () => {
+  const gate = Promise.withResolvers();
+  const notices = [];
+  const adapter = make(() => new Response(null), {
+    resolveIdentity:(_request, tenant) => tenant && identity(tenant),
+    async onError(code, count) {
+      notices.push([code, count]);
+      await gate.promise;
+    }
+  });
+  const missing = 'AUDIT_HOOK_IDENTITY_MISSING';
+  try {
+    for (let i = 0; i < 257; i++) await adapter.handle(request());
+    await adapter.handle(request(), 'authenticated');
+    let flushed = false;
+    const draining = adapter.flush().then(() => { flushed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(adapter.events.map(e => e.context.tenantId), ['authenticated']);
+    assert.deepEqual(notices, [[missing, undefined]]);
+    assert.equal(flushed, false);
+    gate.resolve();
+    await draining;
+    assert.deepEqual(notices, [[missing, undefined], [missing, 256]]);
+  } finally {
+    gate.resolve();
+    await adapter.flush();
+  }
+});
+
+test('missing-identity observer failures warn once without reporting a write failure', async t => {
+  const warnings = [];
+  t.mock.method(process, 'emitWarning', (message, options) => warnings.push({message, code:options.code}));
+  for (const fail of [() => { throw new Error('private-marker'); }, async () => { throw new Error('private-marker'); }]) {
+    const codes = [];
+    const adapter = make(() => new Response(null, {status:401}), {
+      resolveIdentity:() => undefined,
+      onError(code) { codes.push(code); return fail(); }
+    });
+    assert.equal((await adapter.handle(request())).status, 401);
+    await adapter.flush();
+    assert.deepEqual(codes, ['AUDIT_HOOK_IDENTITY_MISSING']);
+    assert.deepEqual(adapter.events, []);
+    assert.deepEqual(warnings.splice(0), [{message:'Audit error observer failed', code:'AUDIT_HOOK_ERROR'}]);
+  }
+});
+
+test('missing Fetch method or incomplete signal does not prevent the handler from running', async () => {
+  const unexpected = () => assert.fail('incomplete signal must not be subscribed or unsubscribed');
+  const requests = [{method:'GET'}, {signal:{addEventListener:unexpected}},
+    {signal:{removeEventListener:unexpected}}, {}, undefined];
+  const response = new Response(null);
+  const received = [];
+  const adapter = make(req => { received.push(req); return response; });
+  for (const req of requests) assert.equal(await adapter.handle(req), response);
+  await adapter.flush();
+  assert.deepEqual(received, requests);
+  assert.deepEqual(adapter.events.map(e => e.event.request.method), ['GET','OTHER','OTHER','OTHER','OTHER']);
+  assert.deepEqual(adapter.errors, []);
+});

@@ -9,6 +9,7 @@ See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](docs/UPGRADI
 **Upgrade.** Keep existing 0.1.x settings, keys, schemas, grants and signed history. Opt in to larger budgets on every producer and worker before deploying more definitions.
 
 - Add twelve focused entry points, package metadata access, typed testing helpers and Node Fetch examples for Next.js and Hono.
+- Isolate missing-identity diagnostics from Fetch recording capacity. Tolerate missing signal or method metadata and handle partial entries in test assertions.
 - Use logger validation in CLI configuration checks, including `timings` and `retentionLimits`. Pause on intact newer envelopes before delivery attempts.
 - Inspect registry, policy, coverage, retention and logger queue usage without exposing application data.
 - Reuse validated direct logger settings across independent streams. Collect optional timing totals and opt into grouped PostgreSQL signer inserts.

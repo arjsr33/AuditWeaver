@@ -39,10 +39,11 @@ function createAuditTestHarness(input = {}) {
 }
 
 function assertEventRecorded(events, expected) {
+  if (!Array.isArray(events)) throw new TypeError('Expected an array of audit events');
   const {eventType, tenantId, result} = optionsFor(expected, ['eventType','tenantId','result'], 'Audit expectation');
   if (typeof eventType !== 'string' || !eventType) throw new TypeError('Expected an event type');
-  const event = events.find(e => e.eventType === eventType &&
-    (tenantId === undefined || tenantId === e.tenantId) && (result === undefined || result === e.outcome.result));
+  const event = events.find(e => e?.eventType === eventType &&
+    (tenantId === undefined || tenantId === e.tenantId) && (result === undefined || result === e?.outcome?.result));
   if (!event) throw new Error('Expected audit event was not recorded');
   return event;
 }

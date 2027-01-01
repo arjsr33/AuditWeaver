@@ -51,3 +51,11 @@ test('jobs isolate identity across concurrent deliveries, preserve uncertainty a
   assert.equal(await job.stop(),true);
   assert.equal(writes,3);
 });
+
+test('diagnostic reporters reject non-string IDs without coercion', () => {
+  for (const create of [pinoReporter, winstonReporter]) {
+    for (const id of [Symbol('invalid'), {toString() { assert.fail('unexpected conversion'); }}]) {
+      assert.throws(() => create({}, id), {name:'TypeError',message:'Supply a diagnostic sink and approved correlation ID'});
+    }
+  }
+});
