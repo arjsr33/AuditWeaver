@@ -8,7 +8,7 @@ Node.js 22+ · PostgreSQL · MySQL · MariaDB · SQL Server · MongoDB · TypeSc
 
 ## Install
 
-This guide targets the 0.1.3 candidate. Until it is published, install the reviewed local tarball for testing. For a published version, use its exact version and install your database driver separately.
+Install AuditWeaver with the driver for your database. The PostgreSQL example below uses `pg`. See the [database setup guide](docs/DATABASE_SETUP.md) for other drivers.
 
 ```sh
 npm install auditweaver@0.1.3 pg
