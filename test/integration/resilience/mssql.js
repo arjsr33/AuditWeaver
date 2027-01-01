@@ -189,7 +189,10 @@ async function promote(a,b) {
   stage='primary-role';
   await waitFor(async()=>(await single(b,`SELECT role_desc AS role FROM sys.dm_hadr_availability_replica_states WHERE is_local=1`))?.role==='PRIMARY');
   stage='rejoin';
-  await batch(a,'ALTER AVAILABILITY GROUP aw_group SET (ROLE=SECONDARY)');
+  const role = async pool => (await single(pool,
+    'SELECT role_desc AS role FROM sys.dm_hadr_availability_replica_states WHERE is_local=1'))?.role;
+  await require('./rejoin').rejoin(() => Promise.all([role(a), role(b)]),
+    () => batch(a,'ALTER AVAILABILITY GROUP aw_group SET (ROLE=SECONDARY)'), report);
   stage='reverse-sync';
   await synchronized(b,a,true);
   return Date.now()-start;
@@ -236,7 +239,7 @@ if(require.main===module) {
   main().then(()=>console.log(JSON.stringify({...report,ok:true,cleanup:'complete'})),error=>{
     const code=Number.isInteger(error?.number)?error.number:undefined;
     const at=/\/(mssql(?:-scenario)?\.js:\d+)/u.exec(error.stack??'')?.[1];
-    console.error(JSON.stringify({ok:false,stage,sqlNumber:code,at}));
+    console.error(JSON.stringify({ok:false,stage,sqlNumber:code,at,rejoin:report.rejoin}));
     process.exitCode=1;
   });
 }

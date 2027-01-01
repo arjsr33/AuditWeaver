@@ -106,6 +106,7 @@ async function fixture(engine, work, prepare = setup) {
     try {
       await admin.connect();
       await admin.request().batch('CREATE DATABASE [' + databaseName + ']');
+      let failure;
       try {
         await admin.request().batch('ALTER DATABASE [' + databaseName + '] SET ALLOW_SNAPSHOT_ISOLATION ON');
         await pool.connect();
@@ -115,9 +116,23 @@ async function fixture(engine, work, prepare = setup) {
           finally { await other.close(); }
         };
         return await prepare(engine, databaseName, admin, { pool, sql }, work, config.port, connectAt);
+      } catch (error) {
+        failure = error;
+        throw error;
       } finally {
-        try { await pool.close(); }
-        finally { await admin.request().batch('DROP DATABASE [' + databaseName + ']'); }
+        // Only the random database created above. Drain relay connections
+        // that can still be closing on the server after pool.close().
+        const errors = [];
+        try { await pool.close(); } catch (error) { errors.push(error); }
+        try {
+          await admin.request().batch(`ALTER DATABASE [${databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+            DROP DATABASE [${databaseName}]`);
+        } catch (error) { errors.push(error); }
+        if (errors.length) {
+          const numbers = errors.map(error => error.number).filter(Number.isInteger);
+          if (failure) errors.unshift(failure);
+          throw new AggregateError(errors, 'SQL Server fixture disposal failed, SQL numbers ' + numbers.join(','));
+        }
       }
     } finally { await admin.close(); }
   }
