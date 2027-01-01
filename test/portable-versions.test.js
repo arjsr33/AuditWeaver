@@ -13,13 +13,13 @@ test('alternate SQL qualification accepts only its assigned server family and ve
 });
 
 test('alternate SQL qualification rejects partial, skipped and failed test runs', () => {
-  const tap = [...Array.from({ length: 9 }, (_, i) => 'ok ' + (i + 1) + ' - suite'),
-    '# pass 17', '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0'].join('\n');
+  const tap = [...Array.from({ length: 10 }, (_, i) => 'ok ' + (i + 1) + ' - suite'),
+    '# pass 18', '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0'].join('\n');
   verifyTap(tap);
   for (const bad of ['# fail', '# cancelled', '# skipped', '# todo']) {
     assert.throws(() => verifyTap(tap.replace(bad + ' 0', bad + ' 1')));
   }
   assert.throws(() => verifyTap(tap.replace('ok 6', 'not ok 6')));
-  assert.throws(() => verifyTap(tap.replace('# pass 17', '# pass 6')));
+  assert.throws(() => verifyTap(tap.replace('# pass 18', '# pass 17')));
   assert.throws(() => verifyTap(''));
 });

@@ -3,13 +3,16 @@ const { validateEvidenceOptions } = require('./compliance');
 const { optionsFor } = require('./options');
 const crypto = require('node:crypto');
 const { privacyKey, purposeKey: derivePurposeKey } = require('./pseudonym');
-const {compileRetention,selectRetention} = require('./policy/retention');
+const {compileRetention,selectRetention,retentionUsage} = require('./policy/retention');
 const { reportSuppression, ensureOutsideSuppressionSink } = require('./suppression');
 const { applyPolicy, assertPolicyRegistry, PolicySuppressionError } = require('./policy');
+const { createAuditTimings, timingsFor, clock, record } = require('./timings');
+const { trackCapacity } = require('./capacity');
+const { collectConsumerRequestMetrics } = require('./request-metrics');
 const { normalizeOperation } = require('./operation');
 const {
   normalizeClassification, normalizeConsumerRequest, resolvePreset, resolveRetention,
-  COMPLIANCE_PROFILES, STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics, validateRetentionPolicies
+  COMPLIANCE_PROFILES, STARTER_RETENTION_POLICIES, validateRetentionPolicies
 } = require('./compliance');
 const { assertNoSecretValues, normalizeOptions, protectRequestContext, redactObject } = require('./redaction');
 const { assertRecord, text, snapshotJson, deepFreeze, keyBuffer } = require('./validation');
@@ -24,6 +27,79 @@ function snapshotInput(input, maxBytes) {
   const safe = snapshotJson(input, { maxBytes });
   if (operation) safe.operation = operation;
   return safe;
+}
+
+const compiledToken = Symbol('compiled logger configuration');
+const sharedOptions = [
+  'policyRegistry', 'suppressionSink', 'integrityKey', 'pseudonymizationKey', 'serviceName', 'environment',
+  'tenantId', 'keyId', 'privacyKeyId', 'pseudonymScope', 'jurisdictions', 'redaction', 'retentionPolicies',
+  'retentionSchedule', 'retentionLimits', 'now', 'captureRawRequestIdentifiers', 'maxEventBytes', 'maxPending', 'timings'
+];
+
+function validateTransport(transport) {
+  if (!transport || typeof transport.append !== 'function') throw new TypeError('AuditLogger requires a transport with append(event)');
+  return transport;
+}
+
+// Factory templates never contain a client, a stream cursor, a pending queue or a fault.
+// Secrets are copied once into private state and never exposed on the public fields.
+function configure(input, factory) {
+  const options = optionsFor(input, factory ? sharedOptions : ['transport', ...sharedOptions], 'AuditLogger');
+  if (Object.values(options).includes(null)) throw new TypeError('Omit unused AuditLogger options instead of supplying null');
+  const transport = factory ? undefined : validateTransport(options.transport);
+  const { policyRegistry, suppressionSink } = options;
+  if (policyRegistry !== undefined) assertPolicyRegistry(policyRegistry);
+  if (suppressionSink !== undefined && (!policyRegistry || typeof suppressionSink !== 'function')) {
+    throw new TypeError('Suppression evidence requires a callback and a policy registry');
+  }
+  const key = keyBuffer(options.integrityKey);
+  const privacy = privacyKey(key, options.pseudonymizationKey);
+  const timings = timingsFor(options.timings);
+  const fields = {};
+  fields.pseudonymScope = options.pseudonymScope ?? 'logger';
+  if (!['tenant','logger'].includes(fields.pseudonymScope)) throw new TypeError('Invalid pseudonym scope');
+  if (fields.pseudonymScope === 'tenant') fields.privacyKeyId = text(options.privacyKeyId, 'privacyKeyId', 100);
+  else if (options.privacyKeyId !== undefined) throw new TypeError('A privacy key ID requires tenant pseudonyms');
+  fields.serviceName = text(options.serviceName ?? 'unknown-service', 'serviceName', 120);
+  fields.environment = text(options.environment ?? process.env.NODE_ENV ?? 'development', 'environment', 50);
+  fields.tenantId = text(options.tenantId, 'tenantId', 200, true);
+  fields.keyId = text(options.keyId ?? 'default', 'keyId', 100);
+  fields.jurisdictions = validateJurisdictions(options.jurisdictions ?? []);
+  if (options.captureRawRequestIdentifiers !== undefined && typeof options.captureRawRequestIdentifiers !== 'boolean') {
+    throw new TypeError('captureRawRequestIdentifiers must be boolean');
+  }
+  optionsFor(options.redaction ?? {},['maxDepth','maxArrayLength','maxObjectKeys','maxStringLength','redactKeys','hashKeys',
+    'scrubSecretValues','hashPrefix','requestHeaderAllowlist','requestQueryAllowlist'],'Redaction');
+  fields.redaction = deepFreeze(snapshotJson(options.redaction ?? {}));
+  normalizeOptions(fields.redaction);
+  const customRetention = snapshotJson(options.retentionPolicies ?? {},{rejectUnsafeKeys:true,rejectUndefined:true});
+  validateRetentionPolicies(customRetention);
+  fields.retentionPolicies = deepFreeze(snapshotJson({ ...STARTER_RETENTION_POLICIES, ...customRetention }));
+  fields.retentionSchedule = compileRetention(options.retentionSchedule, fields.retentionPolicies, options.retentionLimits);
+  fields.now = options.now ?? (() => new Date());
+  if (typeof fields.now !== 'function') throw new TypeError('now must be a function');
+  fields.captureRawRequestIdentifiers = options.captureRawRequestIdentifiers === true;
+  fields.maxEventBytes = options.maxEventBytes ?? 262144;
+  fields.maxPending = options.maxPending ?? 1000;
+  for (const name of ['maxEventBytes', 'maxPending']) {
+    if (!Number.isSafeInteger(fields[name]) || fields[name] < 1) throw new TypeError(`${name} must be a positive safe integer`);
+  }
+  if (fields.maxEventBytes > 16 * 1024 * 1024) throw new RangeError('maxEventBytes must not exceed 16777216');
+  return { transport, key, privacy, policyRegistry, suppressionSink, timings, fields };
+}
+
+function createAuditLoggerFactory(options) {
+  if (arguments.length !== 1) throw new TypeError('Provide one logger factory configuration');
+  const compiled = configure(options, true);
+  Object.freeze(compiled.fields);
+  Object.freeze(compiled);
+  const factory = Object.freeze({
+    create(transport) {
+      if (arguments.length !== 1) throw new TypeError('Provide one audit transport');
+      return new AuditLogger(compiled, compiledToken, transport);
+    }
+  });
+  return trackCapacity(factory, 'loggerFactory', () => retentionUsage(compiled.fields.retentionSchedule));
 }
 
 // Internal witness writes use the same normalization, queue and signing path.
@@ -45,50 +121,20 @@ class AuditLogger {
   #lastHash = null;
   #checkpoint = null;
 
-  constructor(options = {}) {
-    options = optionsFor(options,['transport', 'policyRegistry', 'suppressionSink', 'integrityKey', 'pseudonymizationKey', 'serviceName', 'environment', 'tenantId', 'keyId', 'privacyKeyId', 'pseudonymScope', 'jurisdictions', 'redaction', 'retentionPolicies', 'retentionSchedule', 'now', 'captureRawRequestIdentifiers', 'maxEventBytes', 'maxPending'],'AuditLogger');
-    assertRecord(options, 'options');
-    if (Object.values(options).includes(null)) throw new TypeError('Omit unused AuditLogger options instead of supplying null');
-    if (!options.transport || typeof options.transport.append !== 'function') throw new TypeError('AuditLogger requires a transport with append(event)');
-    this.#policyRegistry = options.policyRegistry;
-    if (this.#policyRegistry !== undefined) assertPolicyRegistry(this.#policyRegistry);
-    this.#suppressionSink = options.suppressionSink;
-    if (this.#suppressionSink!==undefined && (!this.#policyRegistry || typeof this.#suppressionSink!=='function')) {
-      throw new TypeError('Suppression evidence requires a callback and a policy registry');
-    }
-    this.#key = keyBuffer(options.integrityKey);
-    this.#privacyKey = privacyKey(this.#key, options.pseudonymizationKey);
-    this.pseudonymScope = options.pseudonymScope ?? 'logger';
-    if (!['tenant','logger'].includes(this.pseudonymScope)) throw new TypeError('Invalid pseudonym scope');
-    if (this.pseudonymScope === 'tenant') this.privacyKeyId = text(options.privacyKeyId, 'privacyKeyId', 100);
-    else if (options.privacyKeyId !== undefined) throw new TypeError('A privacy key ID requires tenant pseudonyms');
-    this.transport = options.transport;
-    this.serviceName = text(options.serviceName ?? 'unknown-service', 'serviceName', 120);
-    this.environment = text(options.environment ?? process.env.NODE_ENV ?? 'development', 'environment', 50);
-    this.tenantId = text(options.tenantId, 'tenantId', 200, true);
-    this.keyId = text(options.keyId ?? 'default', 'keyId', 100);
+  #timings;
+  constructor(options = {}, token, transport) {
+    const compiled = token === compiledToken ? options : configure(options, false);
+    this.transport = token === compiledToken ? validateTransport(transport) : compiled.transport;
+    this.#key = compiled.key;
+    this.#privacyKey = compiled.privacy;
+    this.#policyRegistry = compiled.policyRegistry;
+    this.#suppressionSink = compiled.suppressionSink;
+    this.#timings = compiled.timings;
+    Object.assign(this, compiled.fields);
     this.streamId = crypto.randomUUID();
-    this.jurisdictions = validateJurisdictions(options.jurisdictions ?? []);
-    if (options.captureRawRequestIdentifiers !== undefined && typeof options.captureRawRequestIdentifiers !== 'boolean') {
-      throw new TypeError('captureRawRequestIdentifiers must be boolean');
-    }
-    optionsFor(options.redaction ?? {},['maxDepth','maxArrayLength','maxObjectKeys','maxStringLength','redactKeys','hashKeys',
-      'scrubSecretValues','hashPrefix','requestHeaderAllowlist','requestQueryAllowlist'],'Redaction');
-    this.redaction = deepFreeze(snapshotJson(options.redaction ?? {}));
-    normalizeOptions(this.redaction);
-    const customRetention = snapshotJson(options.retentionPolicies ?? {},{rejectUnsafeKeys:true,rejectUndefined:true});
-    validateRetentionPolicies(customRetention);
-    this.retentionPolicies = deepFreeze(snapshotJson({ ...STARTER_RETENTION_POLICIES, ...customRetention }));
-    this.retentionSchedule = compileRetention(options.retentionSchedule,this.retentionPolicies);
-    this.now = options.now ?? (() => new Date());
-    if (typeof this.now !== 'function') throw new TypeError('now must be a function');
-    this.captureRawRequestIdentifiers = options.captureRawRequestIdentifiers === true;
-    this.maxEventBytes = options.maxEventBytes ?? 262144;
-    this.maxPending = options.maxPending ?? 1000;
-    for (const name of ['maxEventBytes', 'maxPending']) {
-      if (!Number.isSafeInteger(this[name]) || this[name] < 1) throw new TypeError(`${name} must be a positive safe integer`);
-    }
-    if (this.maxEventBytes > 16 * 1024 * 1024) throw new RangeError('maxEventBytes must not exceed 16777216');
+    trackCapacity(this, 'logger', () => ({
+      pending: [this.#pending, this.maxPending], ...retentionUsage(this.retentionSchedule)
+    }));
     Object.freeze(this);
   }
 
@@ -99,11 +145,19 @@ class AuditLogger {
     if (this.#closed) throw new Error('AuditLogger is closed');
     if (this.#fault) throw new Error('Audit stream stopped after a persistence failure; reconcile storage and create a new logger', { cause: this.#fault });
     if (this.#pending >= this.maxPending) throw new Error('AuditLogger backpressure: maxPending exceeded');
-    const safe = snapshotInput(input, this.maxEventBytes);
-    assertRecord(safe, 'Audit event');
+    const stats = this.#timings;
+    const started = stats && clock();
     let event;
-    try { event = this.#normalize(safe); }
-    catch (error) {
+    try {
+      const safe = snapshotInput(input, this.maxEventBytes);
+      assertRecord(safe, 'Audit event');
+      event = this.#normalize(safe);
+      if (witness && (event.actor?.id !== safe.actor.id || event.tenantId !== safe.tenantId ||
+          event.eventType !== safe.eventType || event.outcome?.result !== safe.outcome.result)) {
+        throw new Error('Audit policy must preserve witness identity and outcome');
+      }
+    } catch (error) {
+      if (stats) record(stats, 'prepare', started, true);
       if (error instanceof PolicySuppressionError && this.#suppressionSink) {
         this.#pending++;
         const observed = this.#tail.then(()=>reportSuppression(this.#suppressionSink,error.decision));
@@ -112,28 +166,37 @@ class AuditLogger {
       }
       throw error;
     }
-    if (witness && (event.actor?.id !== safe.actor.id || event.tenantId !== safe.tenantId ||
-        event.eventType !== safe.eventType || event.outcome?.result !== safe.outcome.result)) {
-      throw new Error('Audit policy must preserve witness identity and outcome');
-    }
+    if (stats) record(stats, 'prepare', started);
     this.#pending++;
+    const queued = stats && clock();
     const write = this.#tail.then(async () => {
+      if (stats) record(stats, 'queueWait', queued, !!this.#fault);
       if (this.#fault) throw new Error('Audit stream stopped after a persistence failure', { cause: this.#fault });
+      const signing = stats && clock();
       const finalEvent = {
         ...event,
         integrity: { algorithm: 'hmac-sha256', keyId: this.keyId, streamId: this.streamId,
           sequence: this.#sequence + 1, prevHash: this.#lastHash }
       };
-      finalEvent.integrity.hash = calculateHash(finalEvent, this.#key);
-      if (Buffer.byteLength(JSON.stringify(finalEvent)) > this.maxEventBytes) throw new RangeError('Signed event exceeds maxEventBytes');
-      deepFreeze(finalEvent);
+      try {
+        finalEvent.integrity.hash = calculateHash(finalEvent, this.#key);
+        if (Buffer.byteLength(JSON.stringify(finalEvent)) > this.maxEventBytes) throw new RangeError('Signed event exceeds maxEventBytes');
+        deepFreeze(finalEvent);
+      } catch (error) {
+        if (stats) record(stats, 'sign', signing, true);
+        throw error;
+      }
+      if (stats) record(stats, 'sign', signing);
+      const appending = stats && clock();
       try {
         await this.transport.append(finalEvent);
       } catch (error) {
+        if (stats) record(stats, 'append', appending, true);
         // A rejected write may have committed. Do not retry or reuse sequence numbers.
         this.#fault = error instanceof Error ? error : new Error('Audit transport rejected the write');
         throw error;
       }
+      if (stats) record(stats, 'append', appending);
       this.#sequence++;
       this.#lastHash = finalEvent.integrity.hash;
       this.#checkpoint = createCheckpoint(finalEvent);
@@ -242,17 +305,8 @@ class AuditLogger {
     await this.flush();
     return this.transport.purgeExpired(referenceDate);
   }
-  async getConsumerRequestMetrics(filters = {}) {
-    if (Object.hasOwn(filters, 'limit') || Object.hasOwn(filters, 'offset')) throw new TypeError('Metrics use automatic pagination; do not pass limit or offset');
-    const events = [];
-    for (let offset = 0; offset <= 100000; offset += 1000) {
-      const limit = offset === 100000 ? 1 : 1000;
-      const page = await this.query({ ...filters, classification: 'consumer_request', offset, limit });
-      if (events.length + page.length > 100000) break;
-      events.push(...page);
-      if (page.length < limit) return summarizeConsumerRequestMetrics(events);
-    }
-    throw new RangeError('Metrics exceed 100000 events; use a narrower reporting window');
+  async getConsumerRequestMetrics(filters = {}, limits = {}) {
+    return collectConsumerRequestMetrics(this, filters, limits);
   }
   getCheckpoint() { return this.#checkpoint ? { ...this.#checkpoint } : null; }
   async flush() {
@@ -272,4 +326,4 @@ function validateJurisdictions(value) {
 }
 
 function createAuditLogger(options) { return new AuditLogger(options); }
-module.exports = { AuditLogger, createAuditLogger, appendWitness };
+module.exports = { AuditLogger, createAuditLogger, createAuditLoggerFactory, createAuditTimings, appendWitness };

@@ -1,7 +1,9 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { deepFreeze, snapshotJson } = require('../validation');
+const { types } = require('node:util');
+const { deepFreeze } = require('../validation');
+const { capacityError, snapshotCapacity, trackCapacity } = require('../capacity');
 const { canonicalStringify } = require('../integrity');
 const { COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES, resolveRetention } = require('../compliance');
 const { dateValue } = require('../transports/shared');
@@ -29,11 +31,20 @@ function list(values, max, predicate) {
 }
 
 function createOutboxEventRegistry(input, options = {}) {
-  const { singleTenant = false } = optionsFor(options,['singleTenant'],'Event registry');
+  const { singleTenant = false, maxDefinitions = 256, maxRegistryBytes = 262144 } =
+    optionsFor(options,['singleTenant','maxDefinitions','maxRegistryBytes'],'Event registry');
   requireFact(typeof singleTenant === 'boolean','singleTenant setting');
-  const entries = snapshotJson(input, { maxBytes: 262144, maxNodes: 16000, maxDepth: 5, rejectUnsafeKeys: true, rejectUndefined: true });
-  requireFact(Array.isArray(entries) && entries.length > 0 && entries.length <= 256, 'event definitions');
+  requireFact(Number.isSafeInteger(maxDefinitions) && maxDefinitions >= 1 && maxDefinitions <= 10000, 'maxDefinitions (1–10000)');
+  requireFact(Number.isSafeInteger(maxRegistryBytes) && maxRegistryBytes >= 1 && maxRegistryBytes <= 16777216, 'maxRegistryBytes (1–16777216)');
+  const capacityCode = 'AUDIT_REGISTRY_CAPACITY_EXCEEDED';
+  requireFact(!types.isProxy(input) && Array.isArray(input) && input.length > 0, 'event definitions');
+  if (input.length > maxDefinitions) throw capacityError(capacityCode, 'definitions', input.length, maxDefinitions,
+    'Invalid or unapproved transactional event definitions', TypeError);
+  const maxNodes = maxDefinitions <= 256 ? 16000 : maxDefinitions * 64;
+  const { value: entries, bytes, nodes } = snapshotCapacity(input, { maxBytes: maxRegistryBytes,
+    maxNodes, maxDepth: 5, rejectUnsafeKeys: true, rejectUndefined: true }, capacityCode);
   const definitions = new Map();
+  const typesUsed = new Set();
   for (const entry of entries) {
     const d = optionsFor(entry, definitionKeys, 'Event definition');
     for (const name of ['eventType','version','action','purposeCode']) requireFact(code(d[name]), name);
@@ -59,10 +70,15 @@ function createOutboxEventRegistry(input, options = {}) {
     requireFact(!definitions.has(key), 'duplicate definition');
     const hash = createHash('sha256').update('auditweaver:definition:v1\0').update(canonicalStringify({singleTenant,entry})).digest('hex');
     definitions.set(key, deepFreeze({ ...entry, hash }));
+    typesUsed.add(d.eventType);
   }
   const registry = Object.freeze({ size: entries.length, singleTenant });
   registries.set(registry,definitions);
-  return registry;
+  const typeCount = typesUsed.size;
+  return trackCapacity(registry, 'registry', () => ({
+    definitions: [registry.size, maxDefinitions], eventTypes: [typeCount, maxDefinitions],
+    revisions: [registry.size - typeCount, maxDefinitions], bytes: [bytes, maxRegistryBytes], nodes: [nodes, maxNodes]
+  }));
 }
 
 function assertRegistry(registry) {

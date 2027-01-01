@@ -242,3 +242,39 @@ for (const engine of engines) {
     await t.test('delivery TCP interruption, lease recovery and signed reconciliation', () => disconnect(ctx));
   }));
 }
+
+test('mongodb: repair uses the tighter configured command deadline for reads and commit', {
+  skip: process.env.AUDIT_INTEGRATION !== '1' || !selected.includes('mongodb'), timeout: 90000
+}, () => fixture('mongodb', async ctx => {
+  const {MongoClient} = require('mongodb');
+  const client = new MongoClient('mongodb://127.0.0.1:' + ctx.port, {
+    directConnection: true, monitorCommands: true, serverSelectionTimeoutMS: 10000
+  });
+  const reads = [], commits = [];
+  client.on('commandStarted', ({commandName, command}) => {
+    if (commandName === 'find') reads.push(command.maxTimeMS);
+    if (commandName === 'commitTransaction') commits.push(command.maxTimeMS);
+  });
+  try {
+    await client.connect();
+    const [delivery_id] = await seed(ctx, 1);
+    await ctx.store.transaction(tx => tx.remove('queue', { delivery_id }));
+    for (const [limits, expected] of [
+      [{}, 5000], [{statementTimeoutMs: 1200, lockTimeoutMs: 1750}, 1200],
+      [{statementTimeoutMs: 1750, lockTimeoutMs: 1200}, 1200]
+    ]) {
+      const worker = ctx.api.createMongoDbOutboxWorker({...ctx.options, ...workerConfig(), ...limits, client,
+        authorizeRecovery: (action, token) => action === 'recover' && token === 'test'});
+      try {
+        reads.length = commits.length = 0;
+        const dryRun = limits.lockTimeoutMs !== 1200;
+        const result = await worker.repairQueue('test', {dryRun});
+        assert.equal(result.missing, 1);
+        assert.equal(result.repaired, dryRun ? 0 : 1);
+        assert.ok(reads.length >= 2 && reads.every(value => value === expected));
+        assert.deepEqual(commits, [expected]);
+      } finally { await worker.close(); }
+    }
+    assert.equal((await ctx.store.transaction(tx => tx.find('queue', { delivery_id }))).length, 1);
+  } finally { await client.close(); }
+}));

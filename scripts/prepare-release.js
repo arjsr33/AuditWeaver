@@ -19,10 +19,7 @@ function prepare() {
   mkdirSync(path.dirname(destination), { recursive: true });
   const work = mkdtempSync(path.join(path.dirname(destination), '.auditweaver-pack-'));
   try {
-    const [dry] = JSON.parse(run(npm, ['pack', '--dry-run', '--json', '--ignore-scripts']));
-    const [packed] = JSON.parse(run(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', work]));
-    assert.deepEqual(packed.files, dry.files, 'The dry run and packed file lists differ');
-    assert.equal(packed.integrity, dry.integrity);
+    const packed = require('./pack').packPackage(work);
     const archive = path.join(work, packed.filename);
     const bytes = readFileSync(archive);
     assert.equal('sha512-' + sha('sha512', bytes, 'base64'), packed.integrity);

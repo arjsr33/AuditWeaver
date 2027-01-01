@@ -19,11 +19,11 @@ Upgrading an existing service? Check the [versioning policy](VERSIONING.md) and 
 Use Node.js 22 or newer. In your backend's package directory, run:
 
 ```sh
-npm install auditweaver@0.1.2
+npm install auditweaver@0.1.3
 npx --no-install auditweaver doctor
 ```
 
-The doctor output should include `"package": "auditweaver"`, `"version": "0.1.2"` and `"nodeBaselineMet": true`. The initial `"storageConnection": "unchecked"` is expected. The database guide includes a separate connection check. The core installs without a mandatory database driver, web framework or ORM. Install the packages for the integrations you select.
+The doctor output should include `"package": "auditweaver"`, `"version": "0.1.3"` and `"nodeBaselineMet": true`. The initial `"storageConnection": "unchecked"` is expected. The database guide includes a separate connection check. The core installs without a mandatory database driver, web framework or ORM. Install the packages for the integrations you select.
 
 ## Write and verify your first event
 

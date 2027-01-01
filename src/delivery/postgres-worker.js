@@ -898,7 +898,7 @@ function createPostgresOutboxWorker(input = {}) {
     });
   }
 
-  return Object.freeze({
+  return registry.sealWorker({
     health,backlog,metrics,inspectQuarantine,recover,repairQueue,
     runOnce() {
       if (closed) return Promise.reject(failure('AUDIT_WORKER_CLOSED'));

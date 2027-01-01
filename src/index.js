@@ -22,7 +22,8 @@ const { registerFastifyAudit, createNestAuditInterceptor } = require('./framewor
 const { createPostgresOutbox, buildPostgresOutboxSchema, prepareOutboxIntent } = require('./delivery/postgres-outbox');
 const { createPolicyRegistry, PolicySuppressionError } = require('./policy');
 const { createAuditContext } = require('./context');
-const { AuditLogger, createAuditLogger } = require('./logger');
+const { AuditLogger, createAuditLogger, createAuditLoggerFactory, createAuditTimings } = require('./logger');
+const { inspectAuditCapacity } = require('./capacity');
 const { createExpressAuditMiddleware } = require('./express');
 const { COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES, STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics } = require('./compliance');
 const { PostgresAuditTransport, buildPostgresSchema, MemoryAuditTransport, MySqlAuditTransport, MariaDbAuditTransport, MsSqlAuditTransport, MongoDbAuditTransport, buildMySqlSchema, buildMariaDbSchema, buildMsSqlSchema } = require('./transports');
@@ -45,7 +46,8 @@ module.exports = {
   observeMongoCollection, createPrismaAuditExtension, PrismaAuditError,
   registerFastifyAudit, createNestAuditInterceptor,
   createOutboxEventRegistry, resolveOutboxEventDefinition, createPostgresOutbox, buildPostgresOutboxSchema, prepareOutboxIntent,
-  createPolicyRegistry, PolicySuppressionError, createAuditContext, AuditLogger, createAuditLogger, createExpressAuditMiddleware,
+  createPolicyRegistry, PolicySuppressionError, createAuditContext, AuditLogger, createAuditLogger, createAuditLoggerFactory, createAuditTimings,
+  inspectAuditCapacity, createExpressAuditMiddleware,
   COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES, STARTER_RETENTION_POLICIES, summarizeConsumerRequestMetrics,
   PostgresAuditTransport, buildPostgresSchema, MemoryAuditTransport, MySqlAuditTransport, MariaDbAuditTransport, MsSqlAuditTransport, MongoDbAuditTransport,
   buildMySqlSchema, buildMariaDbSchema, buildMsSqlSchema, verifyEvent, verifyChain, createCheckpoint,

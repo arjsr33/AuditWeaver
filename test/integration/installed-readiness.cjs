@@ -6,7 +6,7 @@ const { randomBytes, randomUUID: id } = require('node:crypto');
 const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { tmpdir } = require('node:os');
-const { dirname, join, resolve } = require('node:path');
+const { join, resolve } = require('node:path');
 const process = require('node:process');
 
 let installation;
@@ -18,9 +18,7 @@ function install(archive = process.env.AUDIT_TEST_PACKAGE_ARCHIVE) {
   const settings = { cwd, env, encoding: 'utf8', timeout: 30000 };
   // The authenticated MongoDB permissions harness may run separately without the release artifact.
   if (!archive) {
-    const packed = execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', cwd],
-      { ...settings, cwd: dirname(require.resolve('../../package.json')) });
-    archive = join(cwd, JSON.parse(packed)[0].filename);
+    archive = join(cwd, require('../../scripts/pack').packPackage(cwd).filename);
   }
   const manifest = join(cwd, 'package.json');
   writeFileSync(manifest, '{"private":true}');

@@ -10,7 +10,7 @@ const temp = mkdtempSync(path.join(tmpdir(), 'auditweaver-package-'));
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const run = (command, args, cwd = temp) => execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 try {
-  const [packed] = JSON.parse(run(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', temp], root));
+  const packed = require('./pack').packPackage(temp);
   assert.equal(packed.name, 'auditweaver');
   if (/^\d+\.\d+\.\d+$/u.test(packed.version)) {
     require('./check-supply-chain').checkPublicFiles(packed.files.map(file => file.path));
@@ -55,6 +55,15 @@ try {
     assert.deepEqual(Object.keys(esm).filter(k => k !== 'default').sort(), Object.keys(cjs).sort());
     for (const api of [cjs, esm]) {
       const key = randomBytes(32);
+      const timings = api.createAuditTimings();
+      const factory = api.createAuditLoggerFactory({integrityKey:key,timings});
+      const sample = factory.create(new api.MemoryAuditTransport());
+      assert.equal(api.inspectAuditCapacity(sample).metrics.pending.used,0);
+      assert.equal(api.inspectAuditCapacity(api.createPolicyRegistry({maxRules:300})).kind,'policy');
+      const signed = await sample.log({eventType:'smoke.capacity'});
+      assert(api.verifyEvent(signed,key));
+      assert.equal(timings.snapshot().append.count,1);
+      await sample.close();
       const logger = api.createAuditLogger({ integrityKey: key, transport: new api.MemoryAuditTransport() });
       assert.equal(api.inspectAdapter(logger.transport, 'storage').kind, 'storage');
       const privateLog = api.createAuditLogger({integrityKey:randomBytes(32), transport:new api.MemoryAuditTransport(),

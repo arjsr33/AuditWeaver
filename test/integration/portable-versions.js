@@ -16,7 +16,7 @@ const matrix = {
     data: '/var/opt/mssql:rw,size=1024m,uid=10001,gid=0,mode=0770', pattern: '^(mssql|SQL Server):' }
 };
 const suites = ['databases.test.js', 'portable.test.js', 'portable-delivery.test.js',
-  'portable-restore.test.js', 'event-retention.test.js', 'strict-schema.test.js', 'registry-preflight.test.js', 'permissions.test.js', 'permissions/sql-parity.test.js'];
+  'portable-restore.test.js', 'event-retention.test.js', 'startup-drain.test.js', 'strict-schema.test.js', 'registry-preflight.test.js', 'permissions.test.js', 'permissions/sql-parity.test.js'];
 
 function docker(args, variables = {}) {
   return execFileSync('docker', args, { env: { ...process.env, ...variables }, encoding: 'utf8',
@@ -46,9 +46,9 @@ function verifyTap(report) {
     assert.ok(report.split('\n').includes('# ' + field + ' 0'));
   }
   assert.equal(report.match(/^ok \d+ - /gmu)?.length, suites.length);
-  // Direct, two privilege suites, restore, schema, registry, retention, delivery and
+  // Direct, two privilege suites, restore, schema, registry, retention, startup, delivery and
   // transactional (eight children total). Do not accept an empty suite or lost children.
-  assert.ok(Number(report.match(/^# pass (\d+)$/mu)?.[1]) >= 17);
+  assert.ok(Number(report.match(/^# pass (\d+)$/mu)?.[1]) >= suites.length + 8);
 }
 
 function qualify(engine, port, password) {

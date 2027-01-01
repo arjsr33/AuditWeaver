@@ -94,7 +94,7 @@ test('portable worker inspection is bounded, authorized and strips driver-contro
 
 test('portable queue repair shares one lock failure budget and does not mask unknown commits', async () => {
   let calls = 0;
-  const worker = workerForStore('mongodb', { ...config(), authorizeRecovery: () => true }, {
+  const worker = workerForStore('mongodb', { ...config(), lockTimeoutMs: 25, authorizeRecovery: () => true }, {
     async transaction(work, settings) {
       assert.equal(settings.lockTimeoutMs, 25);
       calls++;
@@ -109,4 +109,56 @@ test('portable queue repair shares one lock failure budget and does not mask unk
   await assert.rejects(worker.repairQueue(null), { code: 'AUDIT_WORKER_TRANSACTION_UNKNOWN', status: 'unknown' });
   assert.equal(calls, 2);
   await worker.close();
+});
+
+test('repair deadlines respect MongoDB settings without changing the SQL lock budget', async () => {
+  for (const [engine, settings, expected] of [
+    ['mongodb', {}, 5000], ['mongodb', {statementTimeoutMs: 1200}, 1200],
+    ['mongodb', {lockTimeoutMs: 9}, 9], ['mongodb', {lockTimeoutMs: 900, statementTimeoutMs: 1400}, 900],
+    ['mysql', {}, 25], ['mariadb', {}, 25], ['mssql', {}, 25]
+  ]) {
+    const calls = [];
+    const worker = workerForStore(engine, {...config(), ...settings, authorizeRecovery: () => true}, {
+      transaction: (work, options) => {
+        calls.push(options.lockTimeoutMs);
+        return work({find: async () => [], lock: async () => {}});
+      }
+    });
+    try {
+      for (const dryRun of [true, false]) assert.equal((await worker.repairQueue({}, {dryRun})).mayHaveMore, false);
+      assert.deepEqual(calls, [expected, expected]);
+    } finally { await worker.close(); }
+  }
+});
+
+test('repair keeps its cursor on a failed page or uncertain commit and never retries either implicitly', async () => {
+  const windows = [];
+  let attempt = 0;
+  const worker = workerForStore('mongodb', {...config(), authorizeRecovery: () => true}, {
+    async transaction(work) {
+      const pass = ++attempt;
+      const result = await work({
+        async find(entity, where, settings) {
+          if (entity === 'queue' && settings.after !== undefined) windows.push(settings.after);
+          if (pass === 2) throw Object.assign(new Error('driver-private'), {code: 50});
+          if (pass === 1 && entity === 'queue' && !Object.keys(where).length) {
+            return [1, 2].map(capture_order => ({capture_order, delivery_id: randomUUID()}));
+          }
+          return [];
+        }
+      });
+      if (pass === 3) throw Object.assign(new Error('driver-private'), {status: 'unknown'});
+      return result;
+    }
+  });
+  const next = () => worker.repairQueue({}, {limit: 1});
+  try {
+    assert.equal((await next()).mayHaveMore, true);
+    for (const code of ['AUDIT_WORKER_DELIVERY_FAILED','AUDIT_WORKER_TRANSACTION_UNKNOWN']) {
+      await assert.rejects(next(), error => error.code === code && !String(error).includes('driver-private'));
+    }
+    assert.equal((await next()).mayHaveMore, false);
+    assert.equal(attempt, 4);
+    assert.deepEqual(windows, [[1], [1], [1]]);
+  } finally { await worker.close(); }
 });

@@ -68,7 +68,7 @@ Use the matching worker factory on each engine. In strict mode `workerReady` des
 | --- | --- |
 | compatible | Continue. The observed queue passed configuration checks. |
 | incompatible | For `AUDIT_WORKER_REGISTRY_MISMATCH`, load historical definitions with the exact name, revision, hash and tenant mode, or restore fallback settings for older formats. For `AUDIT_WORKER_POLICY_NOT_READY`, supply the required policy resolver. |
-| incomplete | `AUDIT_WORKER_REGISTRY_INCOMPLETE` means more work remains than the scan limit. Increase the reviewed limit or drain with compatible workers, then recheck. |
+| incomplete | `AUDIT_WORKER_REGISTRY_INCOMPLETE` means more work remains than the scan limit. Increase the reviewed limit or use [bounded startup draining](SCALABILITY.md#recover-an-oversized-startup-queue) with compatible workers, then recheck. |
 | unchecked | Check storage, stream, policy readiness and connectivity. Treat this as unavailable. |
 
 The scan uses the active queue, including delayed and leased work, in pages of 128 with one lookahead. It stops at a high-water mark, the first conflict or the configured bound (default 10,000, range 1–1,000,000). Use it at startup and on registry changes. Cost increases with backlog. Concurrent commits and completed work can change the result. A scan cannot prove source integrity, queue completeness or policy history availability.

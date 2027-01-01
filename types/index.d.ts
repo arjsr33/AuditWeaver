@@ -211,7 +211,7 @@ export interface PolicyRegistry {
   history(): {readonly policies:readonly (AuditPolicy & PolicyReference)[]; readonly activations:readonly PolicyActivation[]};
   evaluate(event:AuditEvent): PolicyDecision;
 }
-export function createPolicyRegistry(): PolicyRegistry;
+export function createPolicyRegistry(options?:{maxRules?:number;maxPolicyBytes?:number;maxProjections?:number;maxMatchValues?:number}): PolicyRegistry;
 export class PolicySuppressionError extends Error { constructor(decision:PolicyDecision); readonly code:'AUDIT_POLICY_SUPPRESSED'; readonly decision:PolicyDecision; }
 export type AuditPseudonymOptions = {
   purpose: 'actor' | 'subject' | 'resource' | 'request' | 'outcome' | 'metadata' | 'data' | 'consumer_request';
@@ -226,7 +226,24 @@ export type AuditPseudonymOptions = {
 /** Reproduce a direct logger's redaction digest for an exact string. Performs no query or authorization. */
 export function computeAuditPseudonym(value: string, options: AuditPseudonymOptions): string;
 
+declare const timingsBrand:unique symbol;
+export type AuditTimingStage = 'connectionWait'|'queueWait'|'prepare'|'sign'|'append';
+export interface AuditTimings {
+  readonly [timingsBrand]:true;
+  measureConnection<T>(acquire:()=>Promise<T>):Promise<T>;
+  snapshot():Readonly<Record<AuditTimingStage,Readonly<{count:number;failed:number;totalMs:number;maxMs:number}>>>;
+}
+export function createAuditTimings():AuditTimings;
+export interface AuditLoggerFactory {create(transport:AuditTransport):AuditLogger}
+export function createAuditLoggerFactory(options:Omit<AuditLoggerOptions,'transport'>):AuditLoggerFactory;
+export type AuditCapacityMetric = Readonly<{used:number;limit:number;remaining:number;warning:boolean}>;
+export function inspectAuditCapacity(target:OutboxEventRegistry|PolicyRegistry|ReturnType<typeof createCoverageRegistry>|AuditLogger|AuditLoggerFactory,
+  options?:{warnAtPercent?:number}):Readonly<{kind:'registry'|'policy'|'coverage'|'logger'|'loggerFactory';warning:boolean;
+  metrics:Readonly<Record<string,AuditCapacityMetric>>}>;
+export interface ConsumerRequestMetricsLimits {maxEvents?:number;maxRequests?:number;pageSize?:number}
 export interface AuditLoggerOptions {
+  timings?:AuditTimings;
+  retentionLimits?:{maxRules?:number;maxScheduleBytes?:number};
   suppressionSink?:(receipt:Readonly<{kind:'policy_exclusion';policy:PolicyReference;activationSequence:number;ruleIds:readonly string[];reasonCode:'rule_exclusion'}>)=>boolean|Promise<boolean>;
   retentionSchedule?:{version:string;defaultKey:string;rules:readonly {id:string;priority:number;key:string;eventType?:string;dataCategory?:string}[]};
   policyRegistry?: PolicyRegistry; pseudonymScope?:'tenant'|'logger'; privacyKeyId?:string;
@@ -248,7 +265,7 @@ export class AuditLogger {
   logBreachEvent(event: AuditEventInput): Promise<AuditEvent>;
   query(filters?: QueryFilters): Promise<AuditEvent[]>;
   purgeExpired(referenceDate?: Date | string): Promise<{ deletedCount: number }>;
-  getConsumerRequestMetrics(filters?: Omit<QueryFilters, 'limit' | 'offset'>): Promise<ConsumerRequestMetrics>;
+  getConsumerRequestMetrics(filters?: Omit<QueryFilters, 'limit' | 'offset'>, limits?:ConsumerRequestMetricsLimits): Promise<ConsumerRequestMetrics>;
   getCheckpoint(): Checkpoint | null;
   flush(): Promise<void>;
   close(): Promise<void>;
@@ -287,7 +304,7 @@ export interface OutboxEventDefinition {
 }
 declare const eventRegistryBrand:unique symbol;
 export interface OutboxEventRegistry<Single extends boolean=boolean> {readonly size:number;readonly singleTenant:Single;readonly [eventRegistryBrand]:true}
-export function createOutboxEventRegistry<Single extends boolean=false>(definitions:readonly OutboxEventDefinition[],options?:{singleTenant?:Single}):OutboxEventRegistry<Single>;
+export function createOutboxEventRegistry<Single extends boolean=false>(definitions:readonly OutboxEventDefinition[],options?:{singleTenant?:Single;maxDefinitions?:number;maxRegistryBytes?:number}):OutboxEventRegistry<Single>;
 export function resolveOutboxEventDefinition(registry:OutboxEventRegistry,
   selector:{eventType:string;definitionVersion:string;definitionHash:string}):
   Readonly<Pick<OutboxEventDefinition,'eventType'|'version'|'action'|'kind'|'classification'|'severity'|'resourceType'|'subjectType'> & {hash:string}>;
@@ -610,7 +627,7 @@ export function createPostgresOutboxWorker<Auth=unknown>(options:WorkerSchemaOpt
 };
 
 export type WorkerBatchCounts = Readonly<{succeeded:number; retried:number; quarantined:number; unknown:number}>;
-export type AuditWorkerLoopOptions = ({once:true; signal?:HostAbortSignal} | {once?:false; signal:HostAbortSignal}) & {
+export type AuditWorkerLoopOptions = ({once:true; signal?:HostAbortSignal;startupDrainBatches?:never} | {once?:false; signal:HostAbortSignal;startupDrainBatches?:number}) & {
   idleBaseMs?:number; idleMaxMs?:number; exitOnQuarantine?:boolean;
   onBatch?:(batch:WorkerBatchCounts)=>void|Promise<void>;
 };
@@ -619,7 +636,7 @@ export function runAuditWorker(worker:Pick<ReturnType<typeof createPostgresOutbo
 export function summarizeQuarantine<Auth>(worker:Pick<ReturnType<typeof createPostgresOutboxWorker<Auth>>,'inspectQuarantine'>,
   credentials:Auth,limit?:number):Promise<Readonly<{sampled:number; limitReached:boolean; attempts:number; recoveries:number}>>;
 
-export function createCoverageRegistry():{
+export function createCoverageRegistry(options?:{maxRegistrations?:number;maxOperations?:number;maxRouteSources?:number;maxRoutesPerSource?:number}):{
   registerRoutes<R,T>(config:{sourceId:string;routes:readonly {method:string;template:string}[]},emit:(request:R,event:AuditEventInput)=>Promise<T>):
     (request:R,event:AuditEventInput)=>Promise<T>;
   register<T>(registration:{sourceId:string;resourceType:string;operations:readonly OperationKind[]},
@@ -654,6 +671,7 @@ export function verifyExport(content:string,manifest:ExportManifest,options:{key
   Readonly<{valid:true;checked:number}|{valid:false;reason:string}>;
 
 export function createPostgresTransactionSigner<Single extends boolean>(options:{
+  timings?:AuditTimings;batch?:boolean;
   eventRegistry:OutboxEventRegistry<Single>;integrityKey:string|NodeBuffer;keyId:string;serviceName:string;
   schemaName?:string;tableName?:string;environment?:string;now?:()=>Date
 }):{
@@ -662,7 +680,9 @@ export function createPostgresTransactionSigner<Single extends boolean>(options:
   }>
 };
 
+export type SnapshotProgress=Readonly<{checked:number;streams:number;pages:number}>;
 export function verifyPostgresSnapshot(options:{
+  onProgress?:(progress:SnapshotProgress)=>void|Promise<void>;
   pool:PostgresOutboxOptions['pool'];keys:VerificationKeys;schemaName?:string;tableName?:string;
   batchSize?:number;maxEvents?:number;maxEventBytes?:number;statementTimeoutMs?:number;expectedDigest?:string
 }):Promise<Readonly<{valid:true;checked:number;streams:number;sha256:string}|{valid:false;checked:number;reason:string}>>;
@@ -707,11 +727,11 @@ export type DatabaseOutbox<Tx,Single extends boolean,Mongo extends boolean> =
 type ShareOptions<T> = T extends unknown ? Omit<T,'pool'|'schemaName'> : never;
 type CaptureOptions<S extends boolean> = Omit<ShareOptions<PostgresOutboxOptions<S>>,'batchAdmission'>;
 type Binding<A> = {policyHistory:OutboxPolicyHistory<A>;policyCredentials:A;policyRevision:PolicyRevision};
-type SignerOptions<S extends boolean> = ShareOptions<Parameters<typeof createPostgresTransactionSigner<S>>[0]>;
+type SignerOptions<S extends boolean> = Omit<ShareOptions<Parameters<typeof createPostgresTransactionSigner<S>>[0]>,'batch'>;
 type PolicyOptions<A> = ShareOptions<Parameters<typeof createPostgresPolicyHistory<A>>[0]>;
 type WorkerOptions<A> = ShareOptions<Parameters<typeof createPostgresOutboxWorker<A>>[0]>;
 type SnapshotOptions = ShareOptions<Parameters<typeof verifyPostgresSnapshot>[0]>;
-type ContinuityOptions = DatabaseTables & Omit<SnapshotOptions,'tableName'>;
+type ContinuityOptions = DatabaseTables & Omit<SnapshotOptions,'tableName'|'onProgress'>;
 export interface DatabaseContinuityReference {
   readonly version:1;readonly engine:'mysql'|'mariadb'|'mssql'|'mongodb';readonly valid:true;
   readonly checked:number;readonly streams:number;readonly sha256:string;

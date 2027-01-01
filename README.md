@@ -32,6 +32,7 @@ For same-database capture, review the [tested recovery paths](docs/TRANSACTIONAL
 
 | npm version | Notes dated (UTC) | What changed | Upgrade guidance |
 | --- | --- | --- | --- |
+| [0.1.3](https://www.npmjs.com/package/auditweaver/v/0.1.3) | 2026-12-31 | Configurable registry budgets, capacity diagnostics, supervised backlog recovery, reusable logger configuration and paged reporting. | Keep existing 0.1.x settings, keys, schemas, grants and signed history. Opt in to larger budgets on every producer and worker before deploying more definitions. |
 | [0.1.2](https://www.npmjs.com/package/auditweaver/v/0.1.2) | 2026-12-30 | Optional value scrubbing, supervised delivery, signed evidence access, strict readiness, registry retention and four more transactional backends. | Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly. |
 | [0.1.1](https://www.npmjs.com/package/auditweaver/v/0.1.1) | 2026-12-26 | Pseudonym lookup, offline PostgreSQL migration commands and automated release checks. | No schema, grant or key changes from 0.1.0. Keep existing worker settings and historical keys. |
 | [0.1.0](https://www.npmjs.com/package/auditweaver/v/0.1.0) | 2026-12-26 | Registered events, role-aware readiness, worker recovery and stricter validation. | Review the steps below before moving from 0.0.x. |
@@ -52,6 +53,8 @@ Within `0.1.x`, updates preserve supported behavior. A breaking change before 1.
 
 ### Upgrading within 0.1.x
 
+For 0.1.3, start with the [scaling and capacity guide](docs/SCALABILITY.md). The 256-definition default remains. Set explicit count and byte budgets for larger versioned registries and use `inspectAuditCapacity` before rollout. The new reporting, logger reuse, timing and startup recovery options work across all five database engines.
+
 For 0.1.2, review [storage and registry preflight, retention and error handling](docs/DELIVERY_CHECKS.md). Enable `strictSchema` on transports and readiness checks. Use `registryCompatibility: 'strict'` on mixed queues or `retentionMode: 'registry-only'` on registered-only queues. Roll out compatible workers before new definitions.
 
 Existing 0.1.x installations keep their database schemas, roles, keys and configuration. [Compute an actor or subject lookup](docs/API_GUIDE.md#look-up-a-pseudonym) using the original privacy settings. The [migration preview commands](docs/CLI_AND_EXPORT.md#preview-postgresql-migrations) are for older v1 schemas only.
@@ -63,7 +66,7 @@ Existing installations need no additional objects or privileges. [New transactio
 These commands target the version described by this guide. Before it appears on npm, test the reviewed local tarball in a clean project. For a published release, run the following in your application directory.
 
 ```sh
-npm install auditweaver@0.1.2
+npm install auditweaver@0.1.3
 npx --no-install auditweaver doctor
 ```
 

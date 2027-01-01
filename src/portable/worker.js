@@ -473,9 +473,12 @@ function workerForStore(engine, options, store) {
     throw failure('AUDIT_WORKER_FORBIDDEN');
   }
 
-  return Object.freeze({
+  return registry.sealWorker({
     ...initialization(engine, store, 'worker'), health, recover, reconcile,
     ...operations({ transaction, failure, allow, now, warnPending, unknown: () => unknownOutcomes, projectCode,
+      // Only SQL has a separate short lock wait. MongoDB applies the tighter
+      // timeout to full commands and commit. Keep explicit settings intact.
+      repairLockTimeoutMs: engine === 'mongodb' ? options.lockTimeoutMs ?? options.statementTimeoutMs ?? 5000 : 25,
       beforeQueue, engine, onRepaired: () => { queueFault = false; } }),
     runOnce() {
       if (closed) return Promise.reject(failure('AUDIT_WORKER_CLOSED'));

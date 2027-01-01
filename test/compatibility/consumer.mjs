@@ -119,3 +119,31 @@ test('existing consumer behavior on the candidate', async () => {
   const { rows, expectedCheckpoint } = await produce(current, key);
   assert(current.verifyChain(rows, key, { expectedCheckpoint }).valid);
 });
+
+test('0.1.2 historical policy ordering, request aggregation and factory evidence remain interoperable', async () => {
+  const previous = require('aw-0-1-2');
+  const baseline = previous.createPolicyRegistry();
+  const expanded = current.createPolicyRegistry({maxRules:512,maxPolicyBytes:262144});
+  const rules = Array.from({length:90},(_,i)=>({
+    id:'r'+i, priority:i%7, capture:'include', match:i%5===0 ? {} : {eventType:['type.'+(i%11)]}
+  }));
+  const policy = {id:'batch',version:'v1',rules};
+  assert.deepEqual(expanded.register(policy),baseline.register(policy));
+  assert.deepEqual(expanded.activate('batch','v1'),baseline.activate('batch','v1'));
+  for(let i=0;i<13;i++) {
+    const event={eventType:'type.'+i};
+    assert.deepEqual(expanded.evaluate(event),baseline.evaluate(event));
+  }
+  const records=Array.from({length:151},(_,i)=>({
+    eventId:'e'+i,tenantId:'t'+(i%3),service:'service',classification:'consumer_request',
+    createdAt:new Date(Date.UTC(2026,0,i+1)).toISOString(),consumerRequest:{type:'delete',
+      correlationId:'request'+(i%7),...(i%2===0?{phase:'received'}:{phase:'responded',decision:i%5?'denied':'fulfilled'})}
+  })).reverse();
+  const integrityKey=randomBytes(32);
+  const factory=current.createAuditLoggerFactory({integrityKey});
+  const logger=factory.create({async append(){},async query({offset,limit}){return records.slice(offset,offset+limit);}});
+  assert.deepEqual(await logger.getConsumerRequestMetrics({},{pageSize:7}),previous.summarizeConsumerRequestMetrics(records));
+  const event=await logger.log({eventType:'test.created'});
+  assert(previous.verifyEvent(json(event),integrityKey));
+  await logger.close();
+});

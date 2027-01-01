@@ -61,7 +61,9 @@ Each rule contains `id`, `priority`, `match`, `capture` and optional `fields`. P
 | `sensitivity` | `operation.sensitivity`. |
 | `jurisdiction` | Any matching member of `compliance.jurisdictions`. Multiple jurisdictions can match different rules simultaneously. |
 
-Policies permit at most 128 rules, 64 field directives per rule and 256 directives in total, within a 64 KiB snapshot bound, depth 10 and 4,096 visited nodes. Unknown/undefined/hidden fields, accessors, symbols, unsafe paths and unsupported actions reject. No application getters or `toJSON` hooks are executed; arbitrary JavaScript Proxy reflection remains trusted executable code.
+For larger direct in-memory policies see [configurable policy limits](SCALABILITY.md). Durable history keeps the original contract.
+
+Default policies permit at most 128 rules, 64 field directives per rule and 256 directives in total, within a 64 KiB snapshot bound, depth 10 and 4,096 visited nodes. Unknown/undefined/hidden fields, accessors, symbols, unsafe paths and unsupported actions reject. No application getters or `toJSON` hooks are executed; arbitrary JavaScript Proxy reflection remains trusted executable code.
 
 ## Capture precedence and conflicts
 

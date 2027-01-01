@@ -9,10 +9,10 @@ const {tables}=require('./shape');
 const {createStore,connectionKeys,storeKeys}=require('./store');
 
 async function verifySnapshot(engine,input,continuity=false) {
-  const options=optionsFor(input,[...(continuity?storeKeys:[...connectionKeys,'tableName']),
+  const options=optionsFor(input,[...(continuity?storeKeys:[...connectionKeys,'tableName','onProgress']),
     'keys','batchSize','maxEvents','expectedDigest','maxEventBytes'],'Snapshot');
-  const {keys,batchSize=64,maxEvents=1000000,maxEventBytes=262144,expectedDigest}=options;
-  if(!keys||!['string','object','function'].includes(typeof keys)||
+  const {keys,batchSize=64,maxEvents=1000000,maxEventBytes=262144,expectedDigest,onProgress}=options;
+  if((onProgress!==undefined && typeof onProgress!=='function')||!keys||!['string','object','function'].includes(typeof keys)||
     ![batchSize,maxEvents,maxEventBytes].every(Number.isSafeInteger)||batchSize<1||batchSize>512||
     maxEvents<1||maxEventBytes<1||maxEventBytes*batchSize>16777216||
     (expectedDigest!==undefined&&(typeof expectedDigest!=='string'||!/^[a-f0-9]{64}$/u.test(expectedDigest)))) {
@@ -20,7 +20,7 @@ async function verifySnapshot(engine,input,continuity=false) {
   }
   const config=continuity?options:{...options,auditTableName:options.tableName};
   const store=createStore(engine,config);
-  let checked=0,streams=0,previous;
+  let checked=0,pages=0,streams=0,previous;
   const fail=reason=>Object.freeze({valid:false,checked,reason});
   const digest=createHash('sha256').update('auditweaver:'+engine+'-snapshot:v1\0');
   try {
@@ -42,6 +42,10 @@ async function verifySnapshot(engine,input,continuity=false) {
           checked++;
           digest.update(JSON.stringify([event.eventId,previous.streamId,previous.sequence,previous.hash])+'\n');
           after=[row.stream_id,row.sequence_number];
+        }
+        if (onProgress && rows.length) {
+          try { await onProgress(Object.freeze({checked, streams, pages: ++pages})); }
+          catch { return fail('progress_failed'); }
         }
         if(rows.length<batchSize)break;
       }

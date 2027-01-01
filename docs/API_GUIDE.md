@@ -4,8 +4,15 @@ For MySQL, MariaDB, SQL Server and MongoDB, see the [transaction and recovery gu
 
 See the [registered event and ownership guide](TRANSACTIONAL.md) and [schema 2 upgrade and operations guide](TRANSACTIONAL_OPERATIONS.md).
 
+See [scaling controls](SCALABILITY.md) for the supported ranges and examples.
+
 | API | Contract |
 | --- | --- |
+| `inspectAuditCapacity(target, options?)` | Frozen utilization and warnings for native registries, loggers and factories |
+| `createAuditLoggerFactory(settings).create(transport)` | Reuse validated settings with a fresh direct stream per logger |
+| `createAuditTimings()` | Aggregate acquisition, queue, preparation, signing and persistence durations |
+| `getConsumerRequestMetrics(filters?, limits?)` | Exact bounded request summaries with configurable page, event and distinct request limits |
+| `verify*Snapshot({ onProgress, ...options })` | Report cumulative verified page counts inside a consistent read |
 | [`resolveOutboxEventDefinition(registry, selector)`](DELIVERY_CHECKS.md) | Resolve frozen display metadata from an exact type, version and hash |
 | [Strict readiness and retention options](DELIVERY_CHECKS.md) | Check storage shape and queued definitions, select the retention basis and handle shutdown failures |
 | `createOutboxEventRegistry`, `prepareOutboxIntent` | Freeze approved revisions and validate selectors |

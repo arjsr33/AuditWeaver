@@ -93,7 +93,7 @@ try {
 }
 ```
 
-Use `{ once: true }` for one batch. Continuous mode requires an AbortSignal. Startup checks readiness once. Only one loop may supervise the same worker instance. Do not call `runOnce` independently while it runs. The observer receives frozen `succeeded`, `retried`, `quarantined` and `unknown` counts. Keep it bounded. Delays double on idle batches up to the maximum and reset on success. The defaults above are in milliseconds, with integer bounds 1 to 3,600,000. Aborting stops new polls, wakes sleeping loops and drains work already started, including the observer. The caller closes resources.
+Use `{ once: true }` for one batch. Continuous mode requires an AbortSignal. By default startup checks readiness once. [Bounded startup recovery](SCALABILITY.md#recover-an-oversized-startup-queue) can drain ordinary batches after confirmed active overflow, then recheck readiness. Only one loop may supervise the same worker instance. Do not call `runOnce` independently while it runs. The observer receives frozen `succeeded`, `retried`, `quarantined` and `unknown` counts. Keep it bounded. Delays double on idle batches up to the maximum and reset on success. The defaults above are in milliseconds, with integer bounds 1 to 3,600,000. Aborting stops new polls, wakes sleeping loops and drains work already started, including the observer. The caller closes resources.
 
 Failed readiness, batch or observer errors and unknown delivery reject the loop. Investigate before restarting. Quarantine stops the loop only with `exitOnQuarantine: true`. The helper adds no retries to durable worker policy. It does not reconcile or recover rows automatically.
 

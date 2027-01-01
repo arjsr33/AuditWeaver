@@ -26,7 +26,7 @@ Give writers permission to append, readers permission to query only what the ser
 ## PostgreSQL
 
 ```sh
-npm install auditweaver@0.1.2 pg@8.23.1
+npm install auditweaver@0.1.3 pg@8.23.1
 npx --no-install auditweaver schema postgres > 001-audit-events.sql
 ```
 
@@ -49,7 +49,7 @@ export const closeStore = () => pool.end();
 ## MySQL
 
 ```sh
-npm install auditweaver@0.1.2 mysql2@3.27.0
+npm install auditweaver@0.1.3 mysql2@3.27.0
 npx --no-install auditweaver schema mysql > 001-audit-events.sql
 ```
 
@@ -83,7 +83,7 @@ Use verified TLS (`ssl.ca`, `rejectUnauthorized: true`, and `verifyIdentity: tru
 ## MariaDB
 
 ```sh
-npm install auditweaver@0.1.2 mariadb@3.5.4
+npm install auditweaver@0.1.3 mariadb@3.5.4
 npx --no-install auditweaver schema mariadb > 001-audit-events.sql
 ```
 
@@ -109,7 +109,7 @@ The MariaDB connector returns a row array for reads and a result object with `af
 ## Microsoft SQL Server
 
 ```sh
-npm install auditweaver@0.1.2 mssql@12.7.13
+npm install auditweaver@0.1.3 mssql@12.7.13
 npx --no-install auditweaver schema mssql > 001-audit-events.sql
 ```
 
@@ -134,7 +134,7 @@ Use a connected pool and the driver's `sql` namespace. AuditWeaver uses its para
 ## MongoDB
 
 ```sh
-npm install auditweaver@0.1.2 mongodb@7.10.0
+npm install auditweaver@0.1.3 mongodb@7.10.0
 ```
 
 ```js

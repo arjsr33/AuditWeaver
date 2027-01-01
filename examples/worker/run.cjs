@@ -28,14 +28,16 @@ async function run(env=process.env) {
   const exitOnQuarantine=env.AUDIT_EXIT_ON_QUARANTINE==='1';
   try {
     const registry=JSON.parse(readFileSync(env.AUDIT_DEFINITIONS_FILE,'utf8'));
+    const {maxDefinitions,maxRegistryBytes,registryCompatibility,registryScanLimit,startupDrainBatches}=registry;
     const integrityKey=readFileSync(env.AUDIT_KEY_FILE);
     if(integrityKey.length!==32) throw new Error();
     worker=createPostgresOutboxWorker({pool,integrityKey,keyId:env.AUDIT_KEY_ID,serviceName:env.AUDIT_SERVICE,
-      eventRegistry:createOutboxEventRegistry(registry.definitions,{singleTenant:registry.singleTenant}),
+      eventRegistry:createOutboxEventRegistry(registry.definitions,{singleTenant:registry.singleTenant,maxDefinitions,maxRegistryBytes}),
+      registryCompatibility,registryScanLimit,
       schemaName:env.AUDIT_SCHEMA,streamId:env.AUDIT_STREAM_ID,retentionDays:Number(env.AUDIT_LEGACY_DAYS),
       retentionPolicyVersion:env.AUDIT_LEGACY_REVISION,statementTimeoutMs:10000,lockTimeoutMs:3000,maxEvents,groupSize});
     await runAuditWorker(worker,{signal:controller.signal,once:env.AUDIT_ONCE==='1',
-      idleBaseMs,idleMaxMs,exitOnQuarantine,onBatch:counts=>console.log(JSON.stringify(counts))});
+      idleBaseMs,idleMaxMs,exitOnQuarantine,startupDrainBatches,onBatch:counts=>console.log(JSON.stringify(counts))});
   } finally {
     process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);
     try {await worker?.close();} finally {await pool.end();}

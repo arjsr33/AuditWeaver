@@ -20,19 +20,19 @@ function consistent(row,event) {
 // REPEATABLE READ READ ONLY transaction to avoid external disk sorts and cursors.
 async function verifyPostgresSnapshot(input) {
   const {pool,schemaName='public',tableName='audit_events',keys,batchSize=64,maxEvents=1000000,expectedDigest,
-    maxEventBytes=262144,statementTimeoutMs}=optionsFor(input,['pool','schemaName','tableName','keys','batchSize','maxEvents','expectedDigest',
-    'maxEventBytes','statementTimeoutMs'],'PostgreSQL snapshot');
+    maxEventBytes=262144,statementTimeoutMs,onProgress}=optionsFor(input,['pool','schemaName','tableName','keys','batchSize','maxEvents','expectedDigest',
+    'maxEventBytes','statementTimeoutMs','onProgress'],'PostgreSQL snapshot');
   assertSafeIdentifier(schemaName);assertSafeIdentifier(tableName);
   if (typeof pool?.connect!=='function' || !keys || !['string','object','function'].includes(typeof keys)) {
     throw new TypeError('A dedicated pool and verification keys are required');
   }
-  if (![batchSize,maxEvents,maxEventBytes].every(Number.isSafeInteger) || batchSize<1 || batchSize>512 ||
+  if ((onProgress!==undefined && typeof onProgress!=='function') || ![batchSize,maxEvents,maxEventBytes].every(Number.isSafeInteger) || batchSize<1 || batchSize>512 ||
     maxEvents<1 || maxEventBytes<1 || maxEventBytes*batchSize>16777216 ||
     (statementTimeoutMs!==undefined && (!Number.isSafeInteger(statementTimeoutMs) || statementTimeoutMs<1 || statementTimeoutMs>86400000)) ||
     (expectedDigest!==undefined && (typeof expectedDigest!=='string'||!/^[a-f0-9]{64}$/u.test(expectedDigest)))) {
     throw new TypeError('Invalid snapshot limits or digest');
   }
-  let client,checked=0,streams=0,previous,destroy=false,unguard=()=>{};
+  let client,checked=0,pages=0,streams=0,previous,destroy=false,unguard=()=>{};
   const fail=reason=>Object.freeze({valid:false,checked,reason});
   const digest=createHash('sha256').update('auditweaver:postgres-snapshot:v1\0');
   const selectCols = `event_id,stream_id,sequence_number,event_type,classification,service_name,actor_id,subject_id,
@@ -70,6 +70,10 @@ async function verifyPostgresSnapshot(input) {
         checked++;
         lastStream = row.stream_id;
         lastSeq = row.sequence_number;
+      }
+      if (onProgress && rows.length) {
+        try { await onProgress(Object.freeze({checked, streams, pages: ++pages})); }
+        catch { return fail('progress_failed'); }
       }
       if (rows.length<batchSize) break;
     }

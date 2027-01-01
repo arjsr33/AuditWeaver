@@ -12,7 +12,6 @@ const { execFileSync } = require('node:child_process');
 
 const enabled = process.env.AUDIT_INTEGRATION === '1' &&
   (!process.env.AUDIT_INTEGRATION_DATABASES || process.env.AUDIT_INTEGRATION_DATABASES.split(',').includes('postgres'));
-const root = resolve(__dirname, '../..');
 
 test('an independently installed Express app commits document changes and exposes only authorized audit history', {
   skip: !enabled, timeout: 600000
@@ -28,8 +27,7 @@ test('an independently installed Express app commits document changes and expose
   try {
     let archive = process.env.AUDIT_TEST_PACKAGE_ARCHIVE;
     if (!archive) {
-      const [packed] = JSON.parse(runNpm(['pack','--json','--ignore-scripts','--pack-destination',cwd], root));
-      archive = join(cwd, packed.filename);
+      archive = join(cwd, require('../../scripts/pack').packPackage(cwd).filename);
     }
     writeFileSync(join(cwd, 'package.json'), '{"name":"document-consumer","version":"1.0.0","private":true}\n');
     runNpm(['install','--ignore-scripts','--no-audit','--no-fund','--prefer-offline',resolve(archive),'express@5.3.0','pg@8.23.1']);

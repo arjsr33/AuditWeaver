@@ -1,6 +1,7 @@
 'use strict';
 
 const {optionsFor}=require('../options');
+const {timingsFor}=require('../timings');
 const {keyBuffer,text}=require('../validation');
 const {eventColumns}=require('../transports/shared');
 const {signBatch,signerError}=require('../delivery/transaction-signer');
@@ -10,8 +11,9 @@ const {createStore,connectionKeys}=require('./store');
 
 function createSigner(engine,input) {
   const options=optionsFor(input,[...connectionKeys,'tableName','integrityKey','keyId','serviceName',
-    'environment','eventRegistry','now'],'Transaction signer');
+    'environment','eventRegistry','now','timings'],'Transaction signer');
   const {tableName,integrityKey,keyId,serviceName,environment='production',eventRegistry,now=()=>new Date()}=options;
+  const stats=timingsFor(options.timings);
   assertRegistry(eventRegistry);
   if(!eventRegistry||typeof now!=='function')throw new TypeError('Expected eventRegistry and a valid clock');
   const key=keyBuffer(integrityKey);
@@ -24,13 +26,8 @@ function createSigner(engine,input) {
       const intents=[context.intent,...additionalIntents(additional,eventRegistry,100)];
       const items=intents.map((intent,i)=>preparedEnvelope(context,intent,i===0,null,eventRegistry));
       try {
-        return await store.transaction(async tx=>{
-          const rows=[];
-          const result=await signBatch(items,{now,key,keyId,serviceName,environment,eventRegistry},
-            event=>rows.push(eventColumns(event)));
-          await tx.insert('audit',rows);
-          return result;
-        },{external});
+        return await store.transaction(tx=>signBatch(items,{now,key,keyId,serviceName,environment,eventRegistry,stats},
+          events=>tx.insert('audit',events.map(eventColumns)),true),{external});
       } catch(e) {
         if(e?.status==='unknown')throw signerError('Discard the transaction and reconcile.', 'AUDIT_SIGNER_TRANSACTION_UNKNOWN','unknown');
         throw signerError('Provisional append failed. Roll back the application transaction.', 'AUDIT_SIGNER_FAILED');

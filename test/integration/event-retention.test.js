@@ -19,13 +19,14 @@ const input = (version) => ({ transactionId: id(), tenantId: id(), correlationId
 
 async function check({ engineName, options, host, store }) {
   const keys = { a: randomBytes(32) };
+  const timings=api.createAuditTimings();
   const signing = { integrityKey: keys.a, keyId: 'a', serviceName: 'test', eventRegistry,
     now: () => new Date('2026-06-10T01:00:00.000Z') };
   const make = (suffix, extra) => api['create' + engineName + suffix]({ ...options, ...extra });
   const outbox = make('Outbox', { eventRegistry });
   const worker = make('OutboxWorker', { ...signing, streamId: id(), retentionMode: 'registry-only' });
-  const signer = store ? make('TransactionSigner', signing) :
-    api.createPostgresTransactionSigner({ ...signing, schemaName: options.schemaName });
+  const signer = store ? make('TransactionSigner', { ...signing, timings }) :
+    api.createPostgresTransactionSigner({ ...signing, timings, batch: true, schemaName: options.schemaName });
   const rows = kind => store ? store.transaction(tx => tx.find(kind, {}), { readOnly: true }) :
     options.pool.query('SELECT * FROM ' + options.schemaName + (kind === 'audit' ? '.audit_events' : '.audit_outbox')).then(r => r.rows);
   try {
@@ -52,6 +53,20 @@ async function check({ engineName, options, host, store }) {
     const snapshot = await api['verify' + engineName + 'Snapshot']({ ...options, keys, batchSize: 1 });
     assert.equal(snapshot.valid, true);
     assert.equal(snapshot.checked, 3);
+    assert.equal(timings.snapshot().append.count, 1);
+    const progress=[];
+    const again=await api['verify' + engineName + 'Snapshot']({...options, keys, batchSize:2,
+      expectedDigest:snapshot.sha256, async onProgress(page) {
+        assert.ok(Object.isFrozen(page));
+        assert.deepEqual(Object.keys(page).sort(), ['checked','pages','streams']);
+        progress.push(page);
+      }});
+    assert.deepEqual(again,snapshot);
+    assert.deepEqual(progress.map(p=>[p.checked,p.pages]),[[2,1],[3,2]]);
+    assert.equal(progress[1].streams,2);
+    const interrupted=await api['verify' + engineName + 'Snapshot']({...options,keys,batchSize:1,
+      async onProgress(){ throw new Error('private callback message'); }});
+    assert.deepEqual(interrupted,{valid:false,checked:1,reason:'progress_failed'});
   } finally { await worker.close(); }
 }
 

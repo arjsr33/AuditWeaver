@@ -16,12 +16,15 @@ function text(value, label, max = 256, optional = false) {
 }
 
 // Inspect descriptors so getters and application-controlled toJSON are never invoked.
-function snapshotJson(value, { maxBytes = 262144, maxDepth = 32, maxNodes = 20000, rejectUnsafeKeys = false, rejectUndefined = false } = {}) {
+function snapshotJson(value, { maxBytes = 262144, maxDepth = 32, maxNodes = 20000, rejectUnsafeKeys = false, rejectUndefined = false } = {}, counts) {
+  const overflow = (metric, actual, limit, message) => counts
+    ? counts.exceeded(metric, actual, limit, message) : new RangeError(message);
   const seen = new Set();
   let nodes = 0;
   let bytes = 0;
   function visit(item, depth) {
-    if (++nodes > maxNodes || depth > maxDepth) throw new RangeError('Audit input is too complex');
+    if (++nodes > maxNodes) throw overflow('nodes', nodes, maxNodes, 'Audit input is too complex');
+    if (depth > maxDepth) throw overflow('depth', depth, maxDepth, 'Audit input is too complex');
     if (item === undefined && rejectUndefined) throw new TypeError('Undefined configuration value');
     if (item === undefined) return undefined;
     if (item === null || typeof item === 'boolean') return item;
@@ -31,7 +34,7 @@ function snapshotJson(value, { maxBytes = 262144, maxDepth = 32, maxNodes = 2000
     }
     if (typeof item === 'string') {
       bytes += Buffer.byteLength(item);
-      if (bytes > maxBytes) throw new RangeError('Audit input exceeds maxEventBytes');
+      if (bytes > maxBytes) throw overflow('bytes', bytes, maxBytes, 'Audit input exceeds maxEventBytes');
       return item;
     }
     if (typeof item !== 'object') throw new TypeError('Audit input must contain only JSON values');
@@ -51,7 +54,7 @@ function snapshotJson(value, { maxBytes = 262144, maxDepth = 32, maxNodes = 2000
       if (rejectUnsafeKeys && (!descriptor.enumerable && !(array && key === 'length') || ['__proto__', 'prototype', 'constructor'].includes(key))) throw new TypeError('Audit input contains an unsafe property');
       if (!Object.hasOwn(descriptor, 'value')) throw new TypeError('Audit input must not contain getters or setters');
     }
-    if (array && item.length > maxNodes) throw new RangeError('Audit input array is too large');
+    if (array && item.length > maxNodes) throw overflow('nodes', item.length, maxNodes, 'Audit input array is too large');
     seen.add(item);
     const output = array ? [] : {};
     for (const key of Object.keys(item)) {
@@ -61,7 +64,7 @@ function snapshotJson(value, { maxBytes = 262144, maxDepth = 32, maxNodes = 2000
       }
       if (array && !/^(0|[1-9][0-9]*)$/u.test(key)) throw new TypeError('Audit arrays must not contain named properties');
       bytes += Buffer.byteLength(key);
-      if (bytes > maxBytes) throw new RangeError('Audit input exceeds maxEventBytes');
+      if (bytes > maxBytes) throw overflow('bytes', bytes, maxBytes, 'Audit input exceeds maxEventBytes');
       const descriptor = Object.getOwnPropertyDescriptor(item, key);
       if (!descriptor || !Object.hasOwn(descriptor, 'value')) throw new TypeError('Audit input must not contain getters or setters');
       const normalized = visit(descriptor.value, depth + 1);
@@ -74,7 +77,9 @@ function snapshotJson(value, { maxBytes = 262144, maxDepth = 32, maxNodes = 2000
     return output;
   }
   const result = visit(value, 0);
-  if (result !== undefined && Buffer.byteLength(JSON.stringify(result)) > maxBytes) throw new RangeError('Audit input exceeds maxEventBytes');
+  const length = result === undefined ? 0 : Buffer.byteLength(JSON.stringify(result));
+  if (counts) { counts.bytes = length; counts.nodes = nodes; }
+  if (length > maxBytes) throw overflow('bytes', length, maxBytes, 'Audit input exceeds maxEventBytes');
   return result;
 }
 

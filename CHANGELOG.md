@@ -2,6 +2,20 @@
 
 See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#versions-and-upgrades). Dates are UTC.
 
+## 0.1.3 - 2026-12-31
+
+**Highlights.** Configurable registry budgets, capacity diagnostics, supervised backlog recovery, reusable logger configuration and paged reporting.
+
+**Upgrade.** Keep existing 0.1.x settings, keys, schemas, grants and signed history. Opt in to larger budgets on every producer and worker before deploying more definitions.
+
+- Inspect registry, policy, coverage, retention and logger queue usage without exposing application data.
+- Reuse validated direct logger settings across independent streams. Collect optional timing totals and opt into grouped PostgreSQL signer inserts.
+- Observe snapshot page progress on all five databases. Aggregate consumer request metrics incrementally with explicit event and request budgets.
+- See [scaling guidance](docs/SCALABILITY.md) for limits, compatibility and workload measurements.
+
+- Preserve configured MongoDB command and commit timeouts during queue repair. Use 5,000 ms when neither timeout is configured. SQL repair lock waits are unchanged.
+- Normalize release archive permissions in a private staging directory and verify the same package in consumer checks.
+
 ## 0.1.2 - 2026-12-30
 
 **Highlights.** Optional value scrubbing, supervised delivery, signed evidence access, strict readiness, registry retention and four more transactional backends.

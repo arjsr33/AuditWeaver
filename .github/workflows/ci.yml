@@ -19,6 +19,8 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run check
+      - name: Verify large registries, policy matches and request aggregation
+        run: node --expose-gc scripts/benchmark-scalability.js
       - name: Check published consumers against the packed candidate
         run: npm run test:compat
       - run: npm audit --audit-level=high
@@ -120,7 +122,7 @@ jobs:
         if: matrix.node == 24
         shell: bash
         run: |
-          archive=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")
+          archive=$(node scripts/pack.js "$RUNNER_TEMP")
           TZ=Asia/Kolkata node test/integration/portable-consumer.cjs "$RUNNER_TEMP/$archive"
           node test/integration/installed-readiness.cjs "$RUNNER_TEMP/$archive"
         env:

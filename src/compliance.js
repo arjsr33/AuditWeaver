@@ -230,8 +230,13 @@ function createMetricsBucket() {
 function summarizeConsumerRequestMetrics(events = []) {
   if (!Array.isArray(events)) throw new TypeError('events must be an array');
   const requests = new Map();
-  const metrics = Object.fromEntries(CONSUMER_REQUEST_TYPES.map((type) => [type, createMetricsBucket()]));
-  const durations = new Map(CONSUMER_REQUEST_TYPES.map((type) => [type, []]));
+  addConsumerRequestPage(requests, events);
+  return finishConsumerRequestMetrics(requests);
+}
+
+// Keep only the earliest receipt and latest decision per scoped identity.
+// Never keep a database page, event payload or response body in the map.
+function addConsumerRequestPage(requests, events, maxRequests = Infinity) {
   // Aggregate a supplied snapshot. Sorting/selection is independent of input order.
   for (const event of events) {
     if (event?.classification !== 'consumer_request' || !event.consumerRequest) continue;
@@ -250,8 +255,16 @@ function summarizeConsumerRequestMetrics(events = []) {
       const rank = JSON.stringify([respondedAt, createdAt, event.eventId || '', request.decision || '']);
       if (!current.response || rank > current.response.rank) current.response = { respondedAt, decision: request.decision, rank };
     }
+    if (requests.size >= maxRequests && !requests.has(key)) {
+      throw new RangeError('Metrics exceed maxRequests; use a narrower reporting window');
+    }
     requests.set(key, current);
   }
+}
+
+function finishConsumerRequestMetrics(requests) {
+  const metrics = Object.fromEntries(CONSUMER_REQUEST_TYPES.map((type) => [type, createMetricsBucket()]));
+  const durations = new Map(CONSUMER_REQUEST_TYPES.map((type) => [type, []]));
   for (const request of requests.values()) {
     const bucket = metrics[request.type];
     if (request.receivedAt) bucket.received += 1;
@@ -290,5 +303,5 @@ function validateRetentionPolicies(retentionPolicies) {
 module.exports = {
   COMPLIANCE_PRESETS, COMPLIANCE_PROFILES, CONSUMER_REQUEST_TYPES, STARTER_RETENTION_POLICIES,
   validateEvidenceOptions, normalizeClassification, normalizeConsumerRequest, resolvePreset, resolveRetention,
-  summarizeConsumerRequestMetrics, validateRetentionPolicies
+  summarizeConsumerRequestMetrics, addConsumerRequestPage, finishConsumerRequestMetrics, validateRetentionPolicies
 };

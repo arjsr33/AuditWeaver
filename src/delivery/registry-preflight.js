@@ -9,6 +9,15 @@ const { uuid } = require('./worker-shared');
 const MISMATCH = 'AUDIT_WORKER_REGISTRY_MISMATCH';
 const INCOMPLETE = 'AUDIT_WORKER_REGISTRY_INCOMPLETE';
 const POLICY = 'AUDIT_WORKER_POLICY_NOT_READY';
+// Only our own immutable workers implement the second check under claim locks.
+// Health-like fields on a user-supplied worker cannot establish that guarantee.
+const strictWorkers = new WeakMap();
+
+function startupDrainGuard(worker) {
+  const overflows = strictWorkers.get(worker);
+  if (!overflows) throw new TypeError('startupDrainBatches requires a native worker with strict registry checks');
+  return status => overflows.has(status);
+}
 
 // No untrusted selector, source field, DB error or operator-supplied message
 // crosses the supervisor boundary.
@@ -52,6 +61,7 @@ function intactSelector(source, data) {
 function registryGuard({ registryCompatibility, retentionMode, eventRegistry, policyResolver, registryScanLimit = 10000 }) {
   const registryOnly = retentionMode === 'registry-only';
   const strict = registryOnly || registryCompatibility === 'strict';
+  const overflows = strict && new WeakSet();
 
   // Malformed/corrupt sources retain normal source validation and quarantine.
   // Only an actual configuration conflict suspends the locked claim group.
@@ -88,6 +98,13 @@ function registryGuard({ registryCompatibility, retentionMode, eventRegistry, po
       ...(reason ? { code: reason } : {})
     });
     if (!base.ready) return status('unchecked');
+    // The public incomplete result also covers exhaustion due to stale
+    // terminal hints. Only an observed extra active row permits startup work.
+    function overflow() {
+      const result = status('incomplete', INCOMPLETE);
+      if (base.workerReady && base.reachable) overflows.add(result);
+      return result;
+    }
     try {
       while (examined < maxHints) {
         // Preserve small scans on clean queues. Once stale hints appear,
@@ -100,19 +117,24 @@ function registryGuard({ registryCompatibility, retentionMode, eventRegistry, po
           examined++;
           after = row.capture_order;
           if (row.terminalHint === true) continue;
-          if (checked === registryScanLimit) return status('incomplete', INCOMPLETE);
+          if (checked === registryScanLimit) return overflow();
           checked++;
           const reason = conflict(row);
           if (reason) return status('incompatible', reason);
         }
         if (result.rows.length <= size) return status('compatible');
-        if (checked === registryScanLimit && result.rows[size].terminalHint !== true) break;
+        if (checked === registryScanLimit && result.rows[size].terminalHint !== true) return overflow();
       }
       return status('incomplete', INCOMPLETE);
     } catch { return status('unchecked'); }
   }
 
-  return { conflict, health };
+  function sealWorker(worker) {
+    if (strict) strictWorkers.set(worker, overflows);
+    return Object.freeze(worker);
+  }
+
+  return { conflict, health, sealWorker };
 }
 
-module.exports = { registryGuard, checkConfiguration };
+module.exports = { registryGuard, checkConfiguration, startupDrainGuard };

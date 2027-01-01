@@ -20,8 +20,7 @@ try {
   for (const file of ['package.json', 'package-lock.json', 'consumer.mjs']) {
     copyFileSync(join(__dirname, file), join(temp, file));
   }
-  const archive = postgres ? resolve(process.argv[3]) : join(temp, JSON.parse(execFileSync(npm,
-    ['pack', '--ignore-scripts', '--json', '--pack-destination', temp], { cwd: root, encoding: 'utf8' }))[0].filename);
+  const archive = postgres ? resolve(process.argv[3]) : join(temp, require('../../scripts/pack').packPackage(temp).filename);
   run(npm, ['ci', '--prefer-offline', ...flags]);
   run(npm, ['install', '--offline', '--no-save', ...flags, archive]);
   const installed = name => join(temp, 'node_modules', name);

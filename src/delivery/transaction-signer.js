@@ -4,11 +4,12 @@ const { randomUUID } = require('node:crypto');
 const { calculateHash, createCheckpoint } = require('../integrity');
 const { keyBuffer, deepFreeze, text } = require('../validation');
 const { optionsFor } = require('../options');
-const { PostgresAuditTransport } = require('../transports/postgres');
+const { PostgresAuditTransport, appendPostgresEvents } = require('../transports/postgres');
 const { assertSafeIdentifier, dateValue } = require('../transports/shared');
 const { assertRegistry } = require('./event-registry');
 const { additionalIntents, prepareTransaction, preparedEnvelope } = require('./postgres-outbox');
-const { prepareEvent } = require('./prepare-event');
+const { createEventPreparer } = require('./prepare-event');
+const { timingsFor, clock, record } = require('../timings');
 
 function signerError(message, code, status = 'failed') {
   const err = new Error(message);
@@ -17,25 +18,61 @@ function signerError(message, code, status = 'failed') {
   return Object.freeze(err);
 }
 
-async function signBatch(items,{now,key,keyId,serviceName,environment,eventRegistry},append) {
-      // No reusable stream cursor survives a release, rollback or ambiguous commit.
-      const streamId = randomUUID();
-      let previous = null;
-      const events = [];
-        for (const {envelope} of items) {
-          const unsigned = await prepareEvent(envelope,dateValue(now()).toISOString(),{key,keyId,serviceName,environment,eventRegistry});
-          const event = {...unsigned, integrity:{algorithm:'hmac-sha256',keyId,streamId,sequence:events.length+1,prevHash:previous}};
-          previous = event.integrity.hash = calculateHash(event,key);
-          await append(deepFreeze(event));
-          events.push(event);
-        }
-      return deepFreeze({status:'provisional',events,checkpoint:createCheckpoint(events.at(-1))});
+async function signBatch(items, {now,key,keyId,serviceName,environment,eventRegistry,stats}, append, batch) {
+  // Only the normalizer is reused, and only for this batch. No stream cursor
+  // survives release, rollback or an ambiguous commit.
+  const streamId = randomUUID();
+  const events = [];
+  const preparer = createEventPreparer({key,keyId,serviceName,environment,eventRegistry});
+
+  async function persist(rows) {
+    const started = stats && clock();
+    try {
+      await append(rows);
+    } catch (error) {
+      if (stats) record(stats, 'append', started, true);
+      throw error;
+    }
+    if (stats) record(stats, 'append', started);
+  }
+
+  try {
+    for (const {envelope} of items) {
+      const started = stats && clock();
+      let unsigned;
+      try {
+        unsigned = await preparer.prepare(envelope, dateValue(now()).toISOString());
+      } catch (error) {
+        if (stats) record(stats, 'prepare', started, true);
+        throw error;
+      }
+      if (stats) record(stats, 'prepare', started);
+      const signing = stats && clock();
+      const event = {...unsigned, integrity:{algorithm:'hmac-sha256',keyId,streamId,
+        sequence:events.length+1,prevHash:events.at(-1)?.integrity.hash ?? null}};
+      try {
+        event.integrity.hash = calculateHash(event,key);
+        events.push(deepFreeze(event));
+      } catch (error) {
+        if (stats) record(stats, 'sign', signing, true);
+        throw error;
+      }
+      if (stats) record(stats, 'sign', signing);
+      if (!batch) await persist([event]);
+    }
+    if (batch) await persist(events);
+    return deepFreeze({status:'provisional',events,checkpoint:createCheckpoint(events.at(-1))});
+  } finally {
+    await preparer.close();
+  }
 }
 
 function createPostgresTransactionSigner(config) {
   const { integrityKey, keyId, serviceName, environment = 'production', eventRegistry,
-    schemaName = 'public', tableName = 'audit_events', now = () => new Date() } = optionsFor(config,
-    ['integrityKey','keyId','serviceName','environment','eventRegistry','schemaName','tableName','now'],'Transaction signer');
+    schemaName = 'public', tableName = 'audit_events', now = () => new Date(), batch = false, timings } = optionsFor(config,
+    ['integrityKey','keyId','serviceName','environment','eventRegistry','schemaName','tableName','now','batch','timings'],'Transaction signer');
+  if (typeof batch !== 'boolean') throw new TypeError('batch must be boolean');
+  const stats = timingsFor(timings);
   assertRegistry(eventRegistry);
   if (!eventRegistry || typeof now !== 'function') throw new TypeError('Expected eventRegistry and a valid clock');
   const key = keyBuffer(integrityKey);
@@ -52,7 +89,8 @@ function createPostgresTransactionSigner(config) {
       try {
         if ((await client.query('SAVEPOINT auditweaver_signed'))?.command !== 'SAVEPOINT') throw new Error();
         savepoint = true;
-        const signed = await signBatch(items,{now,key,keyId,serviceName,environment,eventRegistry},event=>transport.append(event));
+        const signed = await signBatch(items,{now,key,keyId,serviceName,environment,eventRegistry,stats},
+          events => appendPostgresEvents(client,transport.qualifiedTable,events),batch);
         if ((await client.query('RELEASE SAVEPOINT auditweaver_signed'))?.command !== 'RELEASE') throw new Error();
         savepoint = false;
         return signed;

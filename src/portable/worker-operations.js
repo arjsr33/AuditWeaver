@@ -24,7 +24,7 @@ async function pages(tx, entity, key, where, visit) {
   }
 }
 
-function operations({ transaction, failure, allow, now, warnPending, unknown, projectCode, engine, beforeQueue, onRepaired }) {
+function operations({ transaction, failure, allow, now, warnPending, unknown, projectCode, engine, repairLockTimeoutMs, beforeQueue, onRepaired }) {
   let previousPending = null;
   const summary = (stats, oldest, stamp) => ({
     ...stats, oldestPendingMs: oldest === Infinity ? null : Math.max(0, stamp - oldest),
@@ -214,7 +214,7 @@ function operations({ transaction, failure, allow, now, warnPending, unknown, pr
         return { result: { stale: stale.size, missing: missing.length, repaired: dryRun ? 0 : missing.length,
           pruned: dryRun ? 0 : stale.size, mayHaveMore: revisit || more, dryRun },
         next: more ? { queue, outbox, revisit } : {} };
-      }, { lockTimeoutMs: 25 }, 0);
+      }, { lockTimeoutMs: repairLockTimeoutMs }, 0);
       cursors[Number(dryRun)] = next;
       if (!dryRun && !result.mayHaveMore) onRepaired();
       return Object.freeze(result);

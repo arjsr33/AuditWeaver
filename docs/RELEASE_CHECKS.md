@@ -23,6 +23,9 @@ npm run test:compat
 npm pack --dry-run --ignore-scripts
 ```
 
+- [ ] Use `node scripts/prepare-release.js <new-output-directory>` to create the reviewed artifact. For standalone comparisons run `node scripts/pack.js <existing-empty-directory>`. Both use a private POSIX staging directory. Point `TMPDIR` at a filesystem that preserves Unix modes. Verify a second build from the same commit, including the SHA-256 and file list. Only `bin/auditweaver.js` may be 0755. Other members must be 0644. The scripts never change checkout permissions. Raw `npm pack` inherits source modes and remains an inventory check only on mounts that report all files executable.
+- [ ] Check MongoDB queue repair with default and configured command and commit limits. Reconcile uncertain outcomes and verify no cursor advance on failure.
+
 The documentation tests compare the release notes, install and doctor examples, README dates and relative file links with the npm file list. The packed smoke test installs offline and runs the README quick start, CLI, CommonJS, ESM and strict TypeScript consumers.
 
 The supply-chain job checks the root, Prisma and published-consumer lockfiles for public registry archives, SHA-512 integrity and reviewed install hooks. It checks core dependencies, packaging hooks and GitHub Action commit pins. Each isolated install disables scripts and runs [npm audit and signature verification](https://docs.npmjs.com/cli/v11/commands/npm-audit/). High and critical advisories block automatically. Review lower severities and any missing signature or attestation coverage. A successful check alone cannot establish that a dependency is safe.
@@ -47,3 +50,9 @@ Before accepting release evidence, check the physical recovery matrix for every 
 - [ ] Check the npm and GitHub pages, links, install command, doctor version and quick start against the released package. Save the public verification result and final release receipt. Refresh the project plan and validation record. Mark unexecuted steps pending.
 - [ ] Add the confirmed release as a pinned compatibility fixture with the verified registry integrity. Retain previous fixtures. Rerun the inventory and compatibility tests. This is a source-only CI update.
 - [ ] If publication or confirmation fails, inspect the original run, public version, tags, hashes and attestations before acting. Pause further releases on discrepancies and follow [security reporting](../SECURITY.md). An existing identical version is skipped. Never blindly retry publication, move a tag or overwrite historical evidence.
+
+## Scalability regression checks
+
+- [ ] Verify unchanged default budgets and hashes, expanded count and byte ceilings, overflow errors, historical selectors and all previously released fixtures.
+- [ ] Test strict startup recovery, deadlines, grouped signing and progress callback failure on supported live engines. Confirm empty and incomplete checks never grant readiness.
+- [ ] Run the [scaling benchmarks](SCALABILITY.md#reproduce-measurements), record machine conditions and compare against an equivalent workload. Investigate slower results before claiming a gain.
