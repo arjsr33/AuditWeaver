@@ -120,7 +120,17 @@
         "default": "./src/prisma.js"
       }
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./testing": {
+      "import": {
+        "types": "./types/testing.d.mts",
+        "default": "./src/testing.mjs"
+      },
+      "require": {
+        "types": "./types/testing.d.ts",
+        "default": "./src/testing.js"
+      }
+    }
   },
   "engines": {
     "node": ">=22"
