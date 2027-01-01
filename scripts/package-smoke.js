@@ -26,6 +26,8 @@ try {
   const installTarball = process.argv[2] ? path.resolve(root, process.argv[2]) : generatedTarball;
   const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
   assert.equal(digest(installTarball), digest(generatedTarball), 'Provided tarball must exactly match the reviewed source package');
+  execFileSync(process.execPath, [path.join(root, 'node_modules/publint/src/cli.js'), installTarball, '--strict'],
+    {cwd:temp,stdio:'inherit'});
   run(npm, ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', installTarball]);
   const installed = JSON.parse(readFileSync(path.join(temp, 'node_modules/auditweaver/package.json')));
   assert.equal(installed.version, packed.version, 'Installed manifest must match the pack report');
@@ -33,6 +35,39 @@ try {
   assert.deepEqual(Object.keys(lock.packages).sort(), ['', 'node_modules/auditweaver'], 'Unexpected dependency in a core-only install');
   assert(!installed.dependencies || !Object.keys(installed.dependencies).length);
   for (const lifecycle of ['preinstall', 'install', 'postinstall', 'prepare']) assert(!installed.scripts?.[lifecycle]);
+  const paths = ['core','postgres','mysql','mariadb','mssql','mongodb','express','fastify','nest','prisma'];
+  assert.deepEqual(Object.keys(installed.exports).sort(), ['.', './package.json', ...paths.map(p => './' + p)].sort());
+  const declarations = run(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import {createRequire} from 'node:module';
+    const require = createRequire(import.meta.url);
+    const root = require('auditweaver');
+    assert.equal(require('auditweaver/package.json').version, ${JSON.stringify(packed.version)});
+    assert.throws(() => require('auditweaver/src/index.js'), {code:'ERR_PACKAGE_PATH_NOT_EXPORTED'});
+    const covered = new Set();
+    for (const path of ${JSON.stringify(paths)}) {
+      const name = 'auditweaver/' + path;
+      const cjs = require(name), esm = await import(name);
+      assert.equal(cjs, esm.default);
+      const keys = Object.keys(cjs).sort();
+      assert(keys.length);
+      assert.deepEqual(Object.keys(esm).filter(k => k !== 'default').sort(), keys);
+      for (const key of keys) {
+        assert.equal(esm[key], cjs[key]);
+        assert.notEqual(cjs[key], undefined, key);
+        if (!['testing','http'].includes(path)) {
+          assert.equal(cjs[key], root[key]);
+          assert(!covered.has(key));
+          covered.add(key);
+        }
+      }
+      console.log("import * as " + path + " from '" + name + "';");
+      console.log("const " + path + "Keys: Record<Exclude<keyof typeof " + path + ", 'default'>, true> = {" +
+        keys.map(k => k + ": true").join(",") + "};");
+      for (const key of keys) console.log("void " + path + "." + key + ";");
+    }
+    assert.deepEqual([...covered].sort(), Object.keys(root).sort());
+  `]);
   const result = run(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { randomBytes } from 'node:crypto';
@@ -114,7 +149,7 @@ try {
   assert.equal(cli('config', 'check', 'auditweaver.config.cjs').valid, true);
   assert.equal(cli('coverage').applicationObservation, 'unmeasured');
   const runtimeNames = Object.keys(require(path.join(temp, 'node_modules/auditweaver'))).sort();
-  const types = `import { computeAuditPseudonym, createAuditContext, inspectAdapter, type DeliveryAdapter, type InstrumentationAdapter, createAuditLogger, MemoryAuditTransport, verifyEvent } from 'auditweaver';
+  const types = declarations + `import { computeAuditPseudonym, createAuditContext, inspectAdapter, type DeliveryAdapter, type InstrumentationAdapter, createAuditLogger, MemoryAuditTransport, verifyEvent } from 'auditweaver';
 type ActualName = ${runtimeNames.map(name => JSON.stringify(name)).join(' | ')};
 type DeclaredName = Exclude<keyof typeof import('auditweaver'), 'default'>;
 type ExpectNever<T extends never> = T;

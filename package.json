@@ -19,7 +19,108 @@
         "types": "./types/index.d.ts",
         "default": "./src/index.js"
       }
-    }
+    },
+    "./core": {
+      "import": {
+        "types": "./types/core.d.mts",
+        "default": "./src/core.mjs"
+      },
+      "require": {
+        "types": "./types/core.d.ts",
+        "default": "./src/core.js"
+      }
+    },
+    "./postgres": {
+      "import": {
+        "types": "./types/postgres.d.mts",
+        "default": "./src/postgres.mjs"
+      },
+      "require": {
+        "types": "./types/postgres.d.ts",
+        "default": "./src/postgres.js"
+      }
+    },
+    "./mysql": {
+      "import": {
+        "types": "./types/mysql.d.mts",
+        "default": "./src/mysql.mjs"
+      },
+      "require": {
+        "types": "./types/mysql.d.ts",
+        "default": "./src/mysql.js"
+      }
+    },
+    "./mariadb": {
+      "import": {
+        "types": "./types/mariadb.d.mts",
+        "default": "./src/mariadb.mjs"
+      },
+      "require": {
+        "types": "./types/mariadb.d.ts",
+        "default": "./src/mariadb.js"
+      }
+    },
+    "./mssql": {
+      "import": {
+        "types": "./types/mssql.d.mts",
+        "default": "./src/mssql.mjs"
+      },
+      "require": {
+        "types": "./types/mssql.d.ts",
+        "default": "./src/mssql.js"
+      }
+    },
+    "./mongodb": {
+      "import": {
+        "types": "./types/mongodb.d.mts",
+        "default": "./src/mongodb.mjs"
+      },
+      "require": {
+        "types": "./types/mongodb.d.ts",
+        "default": "./src/mongodb.js"
+      }
+    },
+    "./express": {
+      "import": {
+        "types": "./types/express.d.mts",
+        "default": "./src/express.mjs"
+      },
+      "require": {
+        "types": "./types/express.d.ts",
+        "default": "./src/express.js"
+      }
+    },
+    "./fastify": {
+      "import": {
+        "types": "./types/fastify.d.mts",
+        "default": "./src/fastify.mjs"
+      },
+      "require": {
+        "types": "./types/fastify.d.ts",
+        "default": "./src/fastify.js"
+      }
+    },
+    "./nest": {
+      "import": {
+        "types": "./types/nest.d.mts",
+        "default": "./src/nest.mjs"
+      },
+      "require": {
+        "types": "./types/nest.d.ts",
+        "default": "./src/nest.js"
+      }
+    },
+    "./prisma": {
+      "import": {
+        "types": "./types/prisma.d.mts",
+        "default": "./src/prisma.mjs"
+      },
+      "require": {
+        "types": "./types/prisma.d.ts",
+        "default": "./src/prisma.js"
+      }
+    },
+    "./package.json": "./package.json"
   },
   "engines": {
     "node": ">=22"
@@ -87,6 +188,7 @@
     "mssql": "12.7.13",
     "mysql2": "3.27.0",
     "pg": "8.23.1",
+    "publint": "0.3.25",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2",
     "typescript": "7.0.2"

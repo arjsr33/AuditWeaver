@@ -28,6 +28,10 @@ function checkPublicFiles(paths) {
   const reviewed = new Set([...required, 'examples/worker/compose.yaml', 'examples/worker/definitions.json',
     'examples/worker/Dockerfile', 'examples/worker/Dockerfile.dockerignore',
     'src/controls/catalog-v1.json', 'src/instrumentation/coverage.json']);
+  for (const name of ['core','postgres','mysql','mariadb','mssql','mongodb','express','fastify','nest','prisma']) {
+    reviewed.add('types/' + name + '.d.ts');
+    reviewed.add('types/' + name + '.d.mts');
+  }
   const files = new Set(paths);
   assert.equal(files.size, paths.length, 'Duplicate package file');
   for (const name of required) assert(files.has(name), 'Missing package file: ' + name);
