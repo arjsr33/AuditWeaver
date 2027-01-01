@@ -15,8 +15,21 @@ const matrix = {
   mssql: { image: 'mcr.microsoft.com/mssql/server:2019-latest', port: 1433, version: /^15\.0\.\d+\.\d+$/u,
     data: '/var/opt/mssql:rw,size=1024m,uid=10001,gid=0,mode=0770', pattern: '^(mssql|SQL Server):' }
 };
-const suites = ['databases.test.js', 'portable.test.js', 'portable-delivery.test.js',
-  'portable-restore.test.js', 'event-retention.test.js', 'startup-drain.test.js', 'strict-schema.test.js', 'registry-preflight.test.js', 'permissions.test.js', 'permissions/sql-parity.test.js'];
+// Top-level registrations per engine. Registry preflight checks both strict
+// compatibility and preservation of intact forward-version envelopes.
+const suites = {
+  'databases.test.js': 1,
+  'portable.test.js': 1,
+  'portable-delivery.test.js': 1,
+  'portable-restore.test.js': 1,
+  'event-retention.test.js': 1,
+  'startup-drain.test.js': 1,
+  'strict-schema.test.js': 1,
+  'registry-preflight.test.js': 2,
+  'permissions.test.js': 1,
+  'permissions/sql-parity.test.js': 1
+};
+const expectedTopLevel = Object.values(suites).reduce((sum, count) => sum + count, 0);
 
 function docker(args, variables = {}) {
   return execFileSync('docker', args, { env: { ...process.env, ...variables }, encoding: 'utf8',
@@ -45,10 +58,9 @@ function verifyTap(report) {
   for (const field of ['skipped', 'fail', 'todo', 'cancelled']) {
     assert.ok(report.split('\n').includes('# ' + field + ' 0'));
   }
-  assert.equal(report.match(/^ok \d+ - /gmu)?.length, suites.length);
-  // Direct, two privilege suites, restore, schema, registry, retention, startup, delivery and
-  // transactional (eight children total). Do not accept an empty suite or lost children.
-  assert.ok(Number(report.match(/^# pass (\d+)$/mu)?.[1]) >= suites.length + 8);
+  assert.equal(report.match(/^ok \d+ - /gmu)?.length, expectedTopLevel);
+  // The transaction and delivery suites each require four additional children.
+  assert.ok(Number(report.match(/^# pass (\d+)$/mu)?.[1]) >= expectedTopLevel + 8);
 }
 
 function qualify(engine, port, password) {
@@ -58,7 +70,7 @@ function qualify(engine, port, password) {
     AUDIT_BENCH_EVENTS: '256', AUDIT_BENCH_CONCURRENCY: '4' };
   const run = args => spawnSync(process.execPath, args, { cwd: root, env, encoding: 'utf8', timeout: 600000 });
   const tests = run(['--test', '--test-reporter=tap', '--test-concurrency=1',
-    '--test-name-pattern=' + matrix[engine].pattern, ...suites.map(name => 'test/integration/' + name)]);
+    '--test-name-pattern=' + matrix[engine].pattern, ...Object.keys(suites).map(name => 'test/integration/' + name)]);
   // Only emit test names and aggregate counts. Exceptions and driver messages
   // can contain SQL statements or account provisioning arguments.
   for (const line of (tests.stdout || '').split('\n')) {
@@ -110,4 +122,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { matrix, verifyTap };
+module.exports = { matrix, suites, verifyTap };
