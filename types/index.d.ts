@@ -607,7 +607,7 @@ export interface WorkerMetrics {
 }
 type WorkerRetention = {retentionMode?:'fallback';retentionDays:number;retentionPolicyVersion:string;eventRegistry?:OutboxEventRegistry} |
   {retentionMode:'registry-only';retentionDays?:never;retentionPolicyVersion?:never;eventRegistry:OutboxEventRegistry};
-type RegistryPauseCode = 'AUDIT_WORKER_REGISTRY_MISMATCH'|'AUDIT_WORKER_REGISTRY_INCOMPLETE'|'AUDIT_WORKER_POLICY_NOT_READY';
+type RegistryPauseCode = 'AUDIT_WORKER_UPGRADE_REQUIRED'|'AUDIT_WORKER_REGISTRY_MISMATCH'|'AUDIT_WORKER_REGISTRY_INCOMPLETE'|'AUDIT_WORKER_POLICY_NOT_READY';
 export function createPostgresOutboxWorker<Auth=unknown>(options:WorkerSchemaOptions & WorkerRetention & {
   registryCompatibility?:'strict';registryScanLimit?:number;
   authorizeRecovery?:(action:'inspect'|'recover',credentials:Auth)=>boolean|Promise<boolean>;warnPending?:number;

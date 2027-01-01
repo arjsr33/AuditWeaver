@@ -81,7 +81,7 @@ function schemaReport(health) {
   const checked = read('registryChecked');
   if (Number.isSafeInteger(checked) && checked >= 0 && checked <= 1000000) report.registryChecked = checked;
   const code = read('code');
-  if (['AUDIT_WORKER_REGISTRY_MISMATCH', 'AUDIT_WORKER_REGISTRY_INCOMPLETE', 'AUDIT_WORKER_POLICY_NOT_READY'].includes(code)) {
+  if (['AUDIT_WORKER_UPGRADE_REQUIRED', 'AUDIT_WORKER_REGISTRY_MISMATCH', 'AUDIT_WORKER_REGISTRY_INCOMPLETE', 'AUDIT_WORKER_POLICY_NOT_READY'].includes(code)) {
     report.code = code;
   }
   return report;

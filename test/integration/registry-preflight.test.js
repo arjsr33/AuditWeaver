@@ -192,3 +192,53 @@ for (const engine of ['postgres', ...engines]) {
     skip: process.env.AUDIT_INTEGRATION !== '1' || !selected.includes(engine), timeout: 90000
   }, () => engine === 'postgres' ? postgres(check) : fixture(engine, check));
 }
+
+async function forwardVersion({engineName, options, store}) {
+  const {envelopeHash} = require('../../src/delivery/postgres-outbox');
+  const {canonicalStringify} = require('../../src/integrity');
+  async function seed(corrupt) {
+    const deliveryId = id(), transactionId = id();
+    const text = canonicalStringify({version:4, transactionId, deliveryId, isPrimary:true, future:{fields:['status']}});
+    const hash = envelopeHash(corrupt ? 3 : 4, text);
+    if (store) {
+      await store.transaction(async tx => tx.enqueue({delivery_id:deliveryId, transaction_id:transactionId,
+        is_primary:true, content_hash:hash, intent_json:text, intent_bytes:Buffer.byteLength(text), captured_at:await tx.now()}));
+    } else {
+      await options.pool.query('INSERT INTO ' + options.schemaName + '.audit_outbox ' +
+        '(delivery_id,transaction_id,is_primary,content_hash,intent_json) VALUES ($1,$2,true,$3,$4)',
+      [deliveryId, transactionId, hash, text]);
+    }
+    return deliveryId;
+  }
+  const base = {...options, integrityKey:randomBytes(32), keyId:'v1', streamId:id(), serviceName:'test',
+    retentionDays:30, retentionPolicyVersion:'legacy'};
+  const create = api['create' + engineName + 'OutboxWorker'];
+  const workers = [create(base), create({...base,registryCompatibility:'strict'})];
+  const code = 'AUDIT_WORKER_UPGRADE_REQUIRED';
+  try {
+    for (const worker of workers) {
+      await seed(true);
+      const batch = await worker.runOnce();
+      assert.equal(batch.quarantined, 1);
+      assert.equal(batch.receipts[0].code, 'AUDIT_WORKER_SOURCE_INVALID');
+      assert.equal((await worker.health()).ready, true);
+    }
+    const delivery = await seed(false);
+    assert.equal((await workers[1].health()).code, code);
+    for (const worker of workers) {
+      const before = await worker.metrics();
+      await assert.rejects(api.runAuditWorker(worker, {once:true}), {code});
+      assert.deepEqual(await worker.runOnce(), {succeeded:0,retried:0,quarantined:0,unknown:0,bytes:0,receipts:[],code});
+      const after = await worker.metrics();
+      assert.equal(after.attempts, before.attempts);
+      assert.equal(after.quarantined, before.quarantined);
+      assert.equal((await worker.reconcile(delivery)).status, 'not_observed');
+    }
+  } finally { await Promise.all(workers.map(worker => worker.close())); }
+}
+
+for (const engine of ['postgres', ...engines]) {
+  test(engine + ': default and strict claims preserve intact forward versions', {
+    skip:process.env.AUDIT_INTEGRATION !== '1' || !selected.includes(engine), timeout:90000
+  }, () => engine === 'postgres' ? postgres(forwardVersion) : fixture(engine, forwardVersion));
+}

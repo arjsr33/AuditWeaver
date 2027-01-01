@@ -6,6 +6,7 @@ const { code, definitionFor, kinds, results } = require('./event-registry');
 const { ENVELOPE_FIELDS, envelopeHash, readStored } = require('./postgres-outbox');
 const { uuid } = require('./worker-shared');
 
+const UPGRADE = 'AUDIT_WORKER_UPGRADE_REQUIRED';
 const MISMATCH = 'AUDIT_WORKER_REGISTRY_MISMATCH';
 const INCOMPLETE = 'AUDIT_WORKER_REGISTRY_INCOMPLETE';
 const POLICY = 'AUDIT_WORKER_POLICY_NOT_READY';
@@ -22,7 +23,7 @@ function startupDrainGuard(worker) {
 // No untrusted selector, source field, DB error or operator-supplied message
 // crosses the supervisor boundary.
 function checkConfiguration(value) {
-  if (value === MISMATCH || value === INCOMPLETE || value === POLICY) {
+  if (value === UPGRADE || value === MISMATCH || value === INCOMPLETE || value === POLICY) {
     throw Object.assign(new Error('Worker configuration is not ready'), { code: value });
   }
 }
@@ -66,9 +67,23 @@ function registryGuard({ registryCompatibility, retentionMode, eventRegistry, po
   // Malformed/corrupt sources retain normal source validation and quarantine.
   // Only an actual configuration conflict suspends the locked claim group.
   function conflict(source) {
-    if (!strict || typeof source?.intent_json !== 'string' || source.intent_json.length > 4096) return;
+    if (typeof source?.intent_json !== 'string' || source.intent_json.length > 4096) return;
     try {
       const data = JSON.parse(source.intent_json);
+      // Only the stable framing is known here. Never interpret, prepare or
+      // sign an unknown version. A damaged frame still goes to readStored.
+      if (Number.isSafeInteger(data?.version) && data.version > 3) {
+        const text = source.intent_json;
+        if (Buffer.byteLength(text) <= 4096 &&
+            typeof data.isPrimary === 'boolean' && data.isPrimary === source.is_primary &&
+            uuid(data.transactionId) === source.transaction_id && uuid(data.deliveryId) === source.delivery_id &&
+            envelopeHash(data.version, text) === source.content_hash &&
+            canonicalStringify(snapshotJson(data, {
+              maxBytes: 4096, maxNodes: 128, maxDepth: 6, rejectUnsafeKeys: true
+            })) === text) return UPGRADE;
+        return;
+      }
+      if (!strict) return;
       if (data.version === 3) {
         try { definitionFor(eventRegistry, data); }
         catch { return intactSelector(source, data) ? MISMATCH : undefined; }
