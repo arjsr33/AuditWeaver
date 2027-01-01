@@ -1,19 +1,78 @@
 # AuditWeaver
 
-Privacy-aware, verifiable audit events for Node.js services. Add audit logging to an existing backend, keep your database connections, and record structured evidence for GDPR, CCPA/CPRA and India DPDPA workflows.
+**AuditWeaver records verifiable business history in the database your application already uses.** When an approval rolls back, its audit intent rolls back with it.
 
-Node.js 22+ · CommonJS and ESM · TypeScript declarations · MIT
+Node.js 22+ · PostgreSQL · MySQL · MariaDB · SQL Server · MongoDB · TypeScript · MIT
 
-[Install](#install) · [Quick start](#quick-start) · [Versions and upgrades](#versions-and-upgrades) · [Changelog](CHANGELOG.md) · [Versioning policy](docs/VERSIONING.md)
+[Upgrading an existing service?](docs/UPGRADING.md) · [Offline quick start](#quick-start) · [Guarantees](docs/GUARANTEES.md)
 
-**Upgrading from 0.0.x?** Review configuration before deployment. PostgreSQL outbox and lifecycle users need a database migration. [Check the steps for your installation](#versions-and-upgrades).
+## Install
 
-- Framework-independent logger, Express/Fastify/NestJS hooks, version-specific Prisma and native MongoDB observation. [Integration matrix](docs/INTEGRATIONS.md)
-- PostgreSQL, MySQL, MariaDB, Microsoft SQL Server, MongoDB and in-memory transports; custom adapters need only `append(event)`.
-- Authenticated tenant scope, policy-based field projection, keyed pseudonyms and signed policy references. [Policy configuration](docs/POLICY.md)
-- HMAC-SHA-256 event integrity, sequential streams, verification and external checkpoints.
-- [Same-database transaction capture](docs/TRANSACTIONAL_DATABASES.md) on PostgreSQL, MySQL, MariaDB, SQL Server and MongoDB replica sets, a same-database delivery worker, coordinated holds and bounded verified exports. [Delivery](docs/OUTBOX_WORKER.md) · [Lifecycle](docs/LIFECYCLE.md) · [Exports](docs/CLI_AND_EXPORT.md)
-- Node.js 22+, JavaScript/CommonJS/ESM, TypeScript declarations, zero mandatory runtime dependencies and no installation scripts.
+This guide targets the 0.1.3 candidate. Until it is published, install the reviewed local tarball for testing. For a published version, use its exact version and install your database driver separately.
+
+```sh
+npm install auditweaver@0.1.3 pg
+```
+
+```text
+Application ──┬── one transaction ──► business update + audit intent
+              │                                       │
+              │                                committed outbox
+              │                                       ▼
+              └── diagnostics ──► Pino or Winston   worker ──► signed history
+```
+
+## Try a rollback on PostgreSQL
+
+Approve a pending document for an authenticated tenant. The transaction stages the intent and updates the document. A throw after the update undoes both. The worker can deliver only committed intents.
+
+```js
+const { createPostgresOutbox } = require('auditweaver/postgres');
+const outbox = createPostgresOutbox({ pool });
+
+async function approve(command, forceRollback) {
+  return outbox.transaction(command, async tx => {
+    const result = await tx.query(
+      "UPDATE documents SET status='approved' WHERE tenant_id=$1 AND id=$2 AND status='pending'",
+      [command.tenantId, command.intent.resourceId]
+    );
+    if (result.rowCount !== 1) throw new Error('Document unavailable');
+    if (forceRollback) throw new Error('Simulated failure after update');
+  });
+}
+```
+
+Run the [complete demo](examples/approval-rollback.js) from your application directory. Point the standard `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` settings at a disposable database with schema creation privileges. The script creates and removes its own random schema.
+
+```sh
+AUDIT_DISPOSABLE=YES node node_modules/auditweaver/examples/approval-rollback.js
+```
+
+| After running the worker | Document | Committed intents | Verified events |
+| --- | --- | ---: | ---: |
+| Forced rollback | Pending | 0 | 0 |
+| Successful approval | Approved | 1 | 1 |
+
+Delivery can lag behind commit. Keep separate evidence of failed attempts if required. See the [authenticated application walkthrough](docs/APPLICATION_INTEGRATION.md) and [operational guarantees](docs/GUARANTEES.md).
+
+| Approach | What commits together | How you verify and operate it |
+| --- | --- | --- |
+| AuditWeaver outbox | Business change and intent in one database | Run a worker, protect keys and compare signed history with trusted checkpoints |
+| Pino or Winston | Diagnostic writes have their own lifecycle | Choose log destinations, filtering and retention |
+| Application audit table | Whatever the application includes in its transaction | Design and operate verification, access rules and migrations |
+| Hosted audit service | Depends on the integration and delivery protocol | Review provider controls, data handling and independent export options |
+
+Keep your existing application logger. The [diagnostic and job recipes](docs/RECIPES.md) show how to alert on recording failures and process a redelivered command.
+
+## Versions and upgrades
+
+See the [release table and migration steps](docs/UPGRADING.md), [versioning policy](docs/VERSIONING.md) and [changelog](CHANGELOG.md). Users of the 0.0.x PostgreSQL outbox or lifecycle features should review migrations before deploying.
+
+## Focused imports
+
+Use `auditweaver/core` for logging, context, policy and verification. Import a database from `auditweaver/postgres`, `auditweaver/mysql`, `auditweaver/mariadb`, `auditweaver/mssql` or `auditweaver/mongodb`. The original root entry point still works. There are zero mandatory runtime dependencies.
+
+Use `auditweaver/express`, `auditweaver/fastify`, `auditweaver/nest`, `auditweaver/prisma` or [`auditweaver/http` for Node Fetch](docs/INTEGRATIONS.md#node-fetch-handlers). Try the [test harness](docs/RECIPES.md#test-an-audited-route) through `auditweaver/testing`.
 
 ## Documentation
 
@@ -28,60 +87,12 @@ Start with the [developer guide](https://github.com/arjsr33/AuditWeaver/blob/mai
 
 For same-database capture, review the [tested recovery paths](docs/TRANSACTIONAL_DATABASES.md#physical-recovery-and-promotion) and [optional PostgreSQL quota batching](docs/OUTBOX.md#postgresql-quota-admission-under-load) before rollout.
 
-## Versions and upgrades
-
-| npm version | Notes dated (UTC) | What changed | Upgrade guidance |
-| --- | --- | --- | --- |
-| [0.1.3](https://www.npmjs.com/package/auditweaver/v/0.1.3) | 2026-12-31 | Configurable registry budgets, capacity diagnostics, supervised backlog recovery, reusable logger configuration and paged reporting. | Keep existing 0.1.x settings, keys, schemas, grants and signed history. Opt in to larger budgets on every producer and worker before deploying more definitions. |
-| [0.1.2](https://www.npmjs.com/package/auditweaver/v/0.1.2) | 2026-12-30 | Optional value scrubbing, supervised delivery, signed evidence access, strict readiness, registry retention and four more transactional backends. | Existing 0.1.x defaults, keys, schemas and grants carry forward. Enable each new control explicitly. |
-| [0.1.1](https://www.npmjs.com/package/auditweaver/v/0.1.1) | 2026-12-26 | Pseudonym lookup, offline PostgreSQL migration commands and automated release checks. | No schema, grant or key changes from 0.1.0. Keep existing worker settings and historical keys. |
-| [0.1.0](https://www.npmjs.com/package/auditweaver/v/0.1.0) | 2026-12-26 | Registered events, role-aware readiness, worker recovery and stricter validation. | Review the steps below before moving from 0.0.x. |
-| [0.0.3](https://www.npmjs.com/package/auditweaver/v/0.0.3) | 2026-12-21 | Development dependency updates. | Same runtime API as 0.0.2. |
-| [0.0.2](https://www.npmjs.com/package/auditweaver/v/0.0.2) | 2026-12-11 | Developer guide and integration recipes. | Same runtime API as 0.0.1. |
-| [0.0.1](https://www.npmjs.com/package/auditweaver/v/0.0.1) | 2026-12-11 | First public release. | Follow the 0.0.x upgrade steps below. |
-
-The registry also lists `0.0.0-stage`, a temporary staging version from the first publication. Use a numbered release for applications. See the [release history](CHANGELOG.md) for details.
-
-### Moving from 0.0.x to 0.1.0
-
-- **Everyone** should remove unknown options, misspellings and unused null defaults. Express users should choose either trusted context or a static tenant ID. Run your application tests with the new package before deploying.
-- **Direct logging** keeps the signed event format. A direct PostgreSQL transport alone needs no outbox or lifecycle migration. Keep historical verification keys and checkpoints.
-- **PostgreSQL outbox** users should verify a backup, drain prepared work, upgrade schema 1 and grants, then start upgraded workers before enabling registered events. Follow the [outbox rollout guide](docs/TRANSACTIONAL_OPERATIONS.md).
-- **Lifecycle** users should pause maintenance and review existing holds before the separate [lifecycle upgrade](docs/LIFECYCLE.md). Run each migration only on its corresponding v1 schema.
-
-Within `0.1.x`, updates preserve supported behavior. A breaking change before 1.0 requires a new minor line and migration notes. [Versioning and compatibility](docs/VERSIONING.md) explains version ranges, deprecations and the policy from 1.0 onward.
-
-### Upgrading within 0.1.x
-
-For 0.1.3, start with the [scaling and capacity guide](docs/SCALABILITY.md). The 256-definition default remains. Set explicit count and byte budgets for larger versioned registries and use `inspectAuditCapacity` before rollout. The new reporting, logger reuse, timing and startup recovery options work across all five database engines.
-
-For 0.1.2, review [storage and registry preflight, retention and error handling](docs/DELIVERY_CHECKS.md). Enable `strictSchema` on transports and readiness checks. Use `registryCompatibility: 'strict'` on mixed queues or `retentionMode: 'registry-only'` on registered-only queues. Roll out compatible workers before new definitions.
-
-Existing 0.1.x installations keep their database schemas, roles, keys and configuration. [Compute an actor or subject lookup](docs/API_GUIDE.md#look-up-a-pseudonym) using the original privacy settings. The [migration preview commands](docs/CLI_AND_EXPORT.md#preview-postgresql-migrations) are for older v1 schemas only.
-
-Existing installations need no additional objects or privileges. [New transactional backends](docs/TRANSACTIONAL_DATABASES.md) require explicit setup. See [value scrubbing](docs/API_GUIDE.md#optional-value-scrubbing), [supervised polling and quarantine summaries](docs/OUTBOX_WORKER.md#supervised-polling) and [signed evidence access](docs/API_GUIDE.md#evidence-access-auditing). Existing deployments can upgrade first and enable each feature separately.
-
-## Install
-
-These commands target the version described by this guide. Before it appears on npm, test the reviewed local tarball in a clean project. For a published release, run the following in your application directory.
-
-```sh
-npm install auditweaver@0.1.3
-npx --no-install auditweaver doctor
-```
-
-Install the driver for your chosen database separately. Generate a random key once and store it in your secret manager.
-
-```sh
-node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
-```
-
-Use the current patched release of a supported Node version in production.
-
 ## Quick start
 
+This offline example uses memory. Generate a random 32-byte key once, store it securely and set `AUDIT_INTEGRITY_KEY` to its base64 encoding.
+
 ```js
-const { createAuditLogger, MemoryAuditTransport, verifyEvent } = require('auditweaver');
+const { createAuditLogger, MemoryAuditTransport, verifyEvent } = require('auditweaver/core');
 
 // Memory is for development; choose a durable transport for deployment.
 const audit = createAuditLogger({

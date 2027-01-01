@@ -1,6 +1,6 @@
 # Versioning and compatibility
 
-AuditWeaver uses [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) with an additional compatibility commitment during initial development. See [published versions and migration steps](../README.md#versions-and-upgrades) and the [changelog](../CHANGELOG.md).
+AuditWeaver uses [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) with an additional compatibility commitment during initial development. See [published versions and migration steps](UPGRADING.md) and the [changelog](../CHANGELOG.md).
 
 ## Choosing a version
 

@@ -62,3 +62,30 @@ try {
   await exit;
   clearTimeout(timer);
 }
+
+// Both loggers belong to this private host fixture.
+const {createRequire} = await import('node:module');
+const {PassThrough} = await import('node:stream');
+const {dirname,join} = await import('node:path');
+const require = createRequire(import.meta.url);
+const {pinoReporter,winstonReporter} = require(join(dirname(require.resolve('auditweaver/package.json')),'examples/diagnostics.js'));
+const winston = require('winston');
+for (const kind of ['pino','winston']) {
+  const stream = new PassThrough();
+  let output = '';
+  stream.on('data',data => {output += data;});
+  const logger = kind === 'pino' ? require('pino')({},stream) :
+    winston.createLogger({transports:[new winston.transports.Stream({stream})]});
+  const report = (kind === 'pino' ? pinoReporter : winstonReporter)(logger,'approved');
+  await report({code:'hook_capacity_exceeded',droppedCount:7,details:'private-marker'});
+  assert.match(output,/hook_capacity_exceeded/);
+  assert.doesNotMatch(output,/private-marker/);
+  const prior = output;
+  if (kind === 'pino') logger.level = 'silent';
+  else logger.silent = true;
+  await report({});
+  assert.equal(output,prior);
+  if (kind === 'winston') logger.close();
+  stream.end();
+  console.log(kind,'diagnostic projection and disabled sink passed');
+}

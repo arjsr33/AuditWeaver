@@ -37,3 +37,17 @@ test('reader documentation links resolve inside the npm file list', async () => 
   }
   assert.deepEqual(broken, []);
 });
+
+test('upgrade sync preserves historical rows and README leads with the real transaction', () => {
+  const read = name => readFileSync(resolve(__dirname,'..',name),'utf8');
+  const notes = {version:'1.2.3',date:'2026-01-01',summary:'Example',upgrade:'Retain keys.'};
+  const path = 'docs/UPGRADING.md';
+  const result = synchronize(path,read(path),notes);
+  assert.equal(synchronize(path,result,notes),result);
+  assert.match(result,/\| \[0\.0\.1\]/u);
+  assert.match(result,/\| \[1\.2\.3\]/u);
+  const readme = read('README.md');
+  assert(readme.includes('(examples/approval-rollback.js)'));
+  assert(readme.indexOf('outbox.transaction(') < readme.indexOf('MemoryAuditTransport'));
+  for (const name of ['GUARANTEES','UPGRADING','RECIPES']) assert(readme.includes('(docs/'+name+'.md)'));
+});

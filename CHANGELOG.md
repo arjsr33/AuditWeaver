@@ -1,13 +1,15 @@
 # Changelog
 
-See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](README.md#versions-and-upgrades). Dates are UTC.
+See the [versioning policy](docs/VERSIONING.md) and [upgrade guide](docs/UPGRADING.md). Dates are UTC.
 
-## 0.1.3 - 2026-12-31
+## 0.1.3 - 2027-01-01
 
-**Highlights.** Configurable registry budgets, capacity diagnostics, supervised backlog recovery, reusable logger configuration and paged reporting.
+**Highlights.** Focused imports, Node Fetch observation, testing helpers, capacity diagnostics and supervised delivery.
 
 **Upgrade.** Keep existing 0.1.x settings, keys, schemas, grants and signed history. Opt in to larger budgets on every producer and worker before deploying more definitions.
 
+- Add twelve focused entry points, package metadata access, typed testing helpers and Node Fetch examples for Next.js and Hono.
+- Use logger validation in CLI configuration checks, including `timings` and `retentionLimits`. Pause on intact newer envelopes before delivery attempts.
 - Inspect registry, policy, coverage, retention and logger queue usage without exposing application data.
 - Reuse validated direct logger settings across independent streams. Collect optional timing totals and opt into grouped PostgreSQL signer inserts.
 - Observe snapshot page progress on all five databases. Aggregate consumer request metrics incrementally with explicit event and request budgets.

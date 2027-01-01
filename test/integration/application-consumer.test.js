@@ -45,6 +45,9 @@ test('an independently installed Express app commits document changes and expose
     await admin.query('CREATE DATABASE "' + name + '"');
     created = true;
     pool = new Pool({...connection, database:name});
+    const demo = appRequire(join(installed, "examples/approval-rollback.js"));
+    assert.deepEqual(await demo.runDemo(pool), {rollback:{status:"pending",intents:0,events:0},
+      commit:{status:"approved",intents:1,verified:1}});
     await pool.query(api.buildPostgresSchema());
     await pool.query(api.buildPostgresOutboxSchema());
     await pool.query(api.buildPostgresOutboxWorkerSchema());
@@ -119,6 +122,18 @@ test('an independently installed Express app commits document changes and expose
     assert.equal(business[0].actor.id,sessions.get(editor).actorId);
     const completion = stored.find(event=>event.request?.route==='/documents/:id/approve' &&
       event.outcome.httpStatus===200 && event.correlationId===business[0].correlationId);
+    await pool.query("ALTER TABLE temporarily_unavailable RENAME TO audit_outbox");
+    const {createApprovalJob} = appRequire(join(installed, 'examples/approval-job.js'));
+    const jobId = randomUUID();
+    await pool.query("INSERT INTO app_documents VALUES ($1,$2,'pending')",[tenantA,jobId]);
+    const command = {tenantId:tenantA,actor:{type:'user',id:randomUUID()},correlationId:randomUUID(),
+      transactionId:randomUUID(),intent:{deliveryId:randomUUID(),resourceId:jobId,kind:'update',result:'success',
+        occurredAt:new Date().toISOString()}};
+    const jobs = createApprovalJob({outbox:api.createPostgresOutbox({pool}),loadAuthorizedCommand:async () => command});
+    assert.equal((await jobs.run(jobId)).status,'committed');
+    assert.equal((await jobs.run(jobId)).status,'already_committed');
+    assert.equal(await jobs.stop(),true);
+    assert.equal((await worker.runOnce()).succeeded,1);
     assert.ok(completion, 'HTTP and business evidence must share the authenticated request correlation');
     assert.equal(completion.actor.id,business[0].actor.id);
     const raw = JSON.stringify(stored);

@@ -6,7 +6,7 @@ const { resolve } = require('node:path');
 
 const root = resolve(__dirname, '..');
 const read = file => readFileSync(resolve(root, file), 'utf8');
-const guides = ['README.md', 'docs/GUIDE.md', 'docs/CAPTURE_GUIDE.md', 'docs/DATABASE_SETUP.md',
+const guides = ['README.md', 'docs/UPGRADING.md', 'docs/GUIDE.md', 'docs/CAPTURE_GUIDE.md', 'docs/DATABASE_SETUP.md',
   'docs/APPLICATION_INTEGRATION.md', 'docs/API_GUIDE.md'];
 const stable = /^\d+\.\d+\.\d+$/u;
 
@@ -25,11 +25,11 @@ function releaseNotes(text, version) {
 function synchronize(file, source, { version, date, summary, upgrade }) {
   let text = source.replace(/auditweaver@\d+\.\d+\.\d+(?:-[\w.-]+)?/gu, 'auditweaver@' + version)
     .replace(/("version"\s*:\s*")\d+\.\d+\.\d+(?:-[\w.-]+)?"/gu, '$1' + version + '"');
-  if (file === 'README.md') {
+  if (file === 'docs/UPGRADING.md') {
     const start = '| --- | --- | --- | --- |\n';
     const marker = '## Versions and upgrades\n';
     const index = text.indexOf(start, text.indexOf(marker));
-    assert(text.includes(marker) && index > 0, 'Missing README version table');
+    assert(text.includes(marker) && index > 0, 'Missing upgrade guide version table');
     const row = '| [' + version + '](https://www.npmjs.com/package/auditweaver/v/' + version + ') | ' +
       date + ' | ' + summary + ' | ' + upgrade + ' |';
     const offset = index + start.length;

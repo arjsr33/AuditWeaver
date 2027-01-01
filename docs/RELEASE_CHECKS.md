@@ -10,7 +10,7 @@ Use this checklist for **every release**, including documentation and maintenanc
 
 - [ ] Confirm the target and upgrade path against [versioning](VERSIONING.md). Review public exports, declarations, defaults, grants, schema and historical evidence. Record any breaking changes and rollback limits. Check package owners, repository, license, private reporting channel and trusted publisher settings.
 - [ ] Update the package and lockfile together. In [CHANGELOG.md](../CHANGELOG.md) add a top release heading `## X.Y.Z - YYYY-MM-DD` with the intended UTC release date. Include single-line `**Highlights.**` and `**Upgrade.**` paragraphs, followed by detailed changes. Preserve historical entries.
-- [ ] Run `npm run docs:sync` from the source checkout. Review its diff. It updates the README row, exact install examples and doctor version. Update affected API, CLI, integration, configuration, security and migration instructions manually. Check the published examples against the actual supported behavior. Confirm the date before tagging.
+- [ ] Run `npm run docs:sync` from the source checkout. Review its diff. It updates the upgrade guide row, exact install examples and doctor version. Update affected API, CLI, integration, configuration, security and migration instructions manually. Check the published examples against the actual supported behavior. Confirm the date before tagging.
 - [ ] Run the commands below. Resolve failures, missing checks and stale documentation before approval. Repeat after any change to the release commit. Review findings at every severity, including deprecations, dependency ownership changes, new hooks, peer dependencies and workflow permissions. Record decisions and follow-up dates for accepted findings.
 
 ```sh
@@ -26,7 +26,7 @@ npm pack --dry-run --ignore-scripts
 - [ ] Use `node scripts/prepare-release.js <new-output-directory>` to create the reviewed artifact. For standalone comparisons run `node scripts/pack.js <existing-empty-directory>`. Both use a private POSIX staging directory. Point `TMPDIR` at a filesystem that preserves Unix modes. Verify a second build from the same commit, including the SHA-256 and file list. Only `bin/auditweaver.js` may be 0755. Other members must be 0644. The scripts never change checkout permissions. Raw `npm pack` inherits source modes and remains an inventory check only on mounts that report all files executable.
 - [ ] Check MongoDB queue repair with default and configured command and commit limits. Reconcile uncertain outcomes and verify no cursor advance on failure.
 
-The documentation tests compare the release notes, install and doctor examples, README dates and relative file links with the npm file list. The packed smoke test installs offline and runs the README quick start, CLI, CommonJS, ESM and strict TypeScript consumers.
+The documentation tests compare the release notes, install and doctor examples, upgrade guide dates and relative file links with the npm file list. The packed smoke test installs offline and runs the README quick start, CLI, CommonJS, ESM and strict TypeScript consumers.
 
 The supply-chain job checks the root, Prisma and published-consumer lockfiles for public registry archives, SHA-512 integrity and reviewed install hooks. It checks core dependencies, packaging hooks and GitHub Action commit pins. Each isolated install disables scripts and runs [npm audit and signature verification](https://docs.npmjs.com/cli/v11/commands/npm-audit/). High and critical advisories block automatically. Review lower severities and any missing signature or attestation coverage. A successful check alone cannot establish that a dependency is safe.
 
@@ -56,3 +56,6 @@ Before accepting release evidence, check the physical recovery matrix for every 
 - [ ] Verify unchanged default budgets and hashes, expanded count and byte ceilings, overflow errors, historical selectors and all previously released fixtures.
 - [ ] Test strict startup recovery, deadlines, grouped signing and progress callback failure on supported live engines. Confirm empty and incomplete checks never grant readiness.
 - [ ] Run the [scaling benchmarks](SCALABILITY.md#reproduce-measurements), record machine conditions and compare against an equivalent workload. Investigate slower results before claiming a gain.
+
+- [ ] Run `node test/integration/http/verify.js /path/to/archive.tgz` on Node 22, 24 and 26. Confirm Next.js build/start, Hono requests and both application diagnostic sinks. Run the installed approval rollback demo against disposable PostgreSQL.
+- [ ] Confirm strict publint on the archive, all twelve entry points, the package metadata export and isolated NodeNext consumers in `scripts/package-smoke.js`.

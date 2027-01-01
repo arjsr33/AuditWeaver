@@ -17,18 +17,19 @@ test('keep stable baselines pinned, ignore prereleases and reject missing fixtur
   assert.throws(() => checkInventory([]), /Missing stable npm releases/u);
 });
 
-test('document every baseline and the stable package in the README and dated changelog', () => {
+test('document every baseline and the stable package in the upgrade guide and dated changelog', () => {
   const readme = read('README.md');
   const changes = read('CHANGELOG.md');
   const stable = /^\d+\.\d+\.\d+$/u.test(version);
   for (const v of new Set(stable ? [...releases, version] : releases)) {
-    const row = readme.split('\n').find(line => line.startsWith('| [' + v + '](https://www.npmjs.com/package/auditweaver/v/' + v + ') | '));
-    assert(row, 'Missing README release row for ' + v);
+    const row = read('docs/UPGRADING.md').split('\n').find(line => line.startsWith('| [' + v + '](https://www.npmjs.com/package/auditweaver/v/' + v + ') | '));
+    assert(row, 'Missing upgrade guide release row for ' + v);
     const date = row.split('|')[2].trim();
     assert.match(date, /^\d{4}-\d{2}-\d{2}$/u);
     assert(changes.split('\n').includes('## ' + v + ' - ' + date), 'Changelog version/date mismatch for ' + v);
   }
   assert(readme.includes('(docs/VERSIONING.md)'));
+  assert(readme.includes('## Versions and upgrades') && readme.includes('(docs/UPGRADING.md)'));
   assert(read('docs/VERSIONING.md').includes('0.1.x'));
 });
 

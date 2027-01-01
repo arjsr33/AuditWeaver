@@ -14,7 +14,7 @@ AuditWeaver records signed audit events in a Node.js backend. Start with one act
 
 ## Install
 
-Upgrading an existing service? Check the [versioning policy](VERSIONING.md) and [0.0.x migration steps](../README.md#moving-from-00x-to-010) first.
+Upgrading an existing service? Check the [versioning policy](VERSIONING.md) and [0.0.x migration steps](UPGRADING.md#moving-from-00x-to-010) first.
 
 Use Node.js 22 or newer. In your backend's package directory, run:
 
