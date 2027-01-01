@@ -105,9 +105,7 @@ async function run(args) {
     const transport=new api.MemoryAuditTransport();
     const options=await factory(transport,require('node:crypto').randomBytes(32));
     if (!options || options.transport!==transport) throw new Error('Config check requires an injected test transport');
-    const allowed=new Set(['transport','integrityKey','pseudonymizationKey','pseudonymScope','privacyKeyId','policyRegistry','suppressionSink','serviceName','environment',
-      'tenantId','keyId','jurisdictions','redaction','retentionPolicies','retentionSchedule','now','captureRawRequestIdentifiers','maxEventBytes','maxPending']);
-    if (Reflect.ownKeys(options).some(key=>!allowed.has(key))) throw new Error('Unknown logger option');
+    // createAuditLogger owns the option allowlist and validates all values.
     const logger=api.createAuditLogger(options);
     await logger.close();
     return {valid:true,scope:'logger construction with injected test transport'};

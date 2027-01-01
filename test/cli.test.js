@@ -85,3 +85,23 @@ test('migration CLI prints only reviewed v1 to v2 SQL in a single transaction', 
     assert(!result.stderr.includes('synthetic-private'));
   }
 });
+
+test('config check follows logger validation for timings and retention limits and requires its own transport', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'audit-config-'));
+  function check(fields) {
+    writeFileSync(join(cwd, 'test.cjs'), `
+      const {createAuditTimings} = require(${JSON.stringify(resolve('src'))});
+      module.exports = (transport, integrityKey) => ({transport, integrityKey, ${fields}});
+    `);
+    return spawnSync(process.execPath, [resolve('bin/auditweaver.js'), 'config', 'check', 'test.cjs'], {cwd, encoding:'utf8'});
+  }
+  try {
+    const valid = check(`timings:createAuditTimings(), retentionLimits:{maxRules:260},
+      retentionSchedule:{version:'v1',defaultKey:'general',rules:[]}`);
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.equal(JSON.parse(valid.stdout).valid, true);
+    for (const fields of ['timings:{}', 'retentionLimits:{maxRules:260}', 'transport:{append(){}}', 'timing:true']) {
+      assert.equal(check(fields).status, 1, fields);
+    }
+  } finally { rmSync(cwd, {recursive:true, force:true}); }
+});
